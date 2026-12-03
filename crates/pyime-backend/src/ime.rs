@@ -35,8 +35,10 @@ pub struct Ime {
     apps_path: Option<PathBuf>,
     /// 启动时文件读不出(如非 UTF-8):勾选只改内存,不覆盖用户的文件。
     apps_writable: Cell<bool>,
-    /// 斜杠临时英文的程序名单(`slash-apps.txt`),只读;启动时读入。
-    slash_apps: AppList,
+    /// 斜杠临时英文的程序名单(`slash-apps.txt`),托盘可勾选本程序;读写规则同 `apps`。
+    slash_apps: RefCell<AppList>,
+    slash_apps_path: Option<PathBuf>,
+    slash_apps_writable: Cell<bool>,
     /// 斜杠临时英文开关;`fuzzy.txt` 含 `斜杠英文` 行即关。
     slash_on: Cell<bool>,
     /// 候选每页个数(`fuzzy.txt` 的 `每页候选数=N` 行,缺省 `PAGE_SIZE_DEFAULT`)。
@@ -252,6 +254,21 @@ fn write_apps(p: &Path, apps: &AppList) {
     }
 }
 
+/// 切换 `exe` 在程序名单里的有无并写盘(启动时读不出的文件只改内存);返回切换后是否在表。空名不处理。
+fn toggle_app(list: &RefCell<AppList>, path: Option<&Path>, writable: bool, exe: &str, label: &str) -> bool {
+    if exe.is_empty() {
+        return false;
+    }
+    let on = list.borrow_mut().toggle(exe);
+    log::line(&format!("菜单:{label} {exe} {}", if on { "加入" } else { "移除" }));
+    match path {
+        Some(p) if writable => write_apps(p, &list.borrow()),
+        Some(p) => log::line(&format!("{p:?} 启动时读不出,只改内存不写回")),
+        None => {}
+    }
+    on
+}
+
 /// `fuzzy.txt` 中表示关闭首键暂存补发的一行。属于前端功能,引擎不认识,由后端自己读写。
 const STASH_OFF: &str = "首键暂存";
 
@@ -328,7 +345,8 @@ impl Ime {
     fn build(engine: Engine, user_path: Option<PathBuf>, en_learned_path: Option<PathBuf>, user_stamp: Option<(SystemTime, u64)>) -> Rc<Ime> {
         let chinese_path = apps_path(user_path.as_deref(), "chinese-apps.txt");
         let (apps, apps_writable) = read_apps(chinese_path.as_deref(), &DEFAULTS);
-        let (slash_apps, _) = read_apps(apps_path(user_path.as_deref(), "slash-apps.txt").as_deref(), &SLASH_DEFAULTS);
+        let slash_path = apps_path(user_path.as_deref(), "slash-apps.txt");
+        let (slash_apps, slash_writable) = read_apps(slash_path.as_deref(), &SLASH_DEFAULTS);
         let fuzzy_text = fuzzy_path(user_path.as_deref()).and_then(|p| read_optional(&p));
         let slash_on = !fuzzy_text.as_deref().is_some_and(|t| line_in(t, SLASH_OFF));
         let page_size = fuzzy_path(user_path.as_deref()).and_then(|p| read_optional(&p)).map_or(PAGE_SIZE_DEFAULT, |t| page_size_in(&t));
@@ -345,7 +363,9 @@ impl Ime {
             apps: RefCell::new(apps),
             apps_path: chinese_path,
             apps_writable: Cell::new(apps_writable),
-            slash_apps,
+            slash_apps: RefCell::new(slash_apps),
+            slash_apps_path: slash_path,
+            slash_apps_writable: Cell::new(slash_writable),
             slash_on: Cell::new(slash_on),
             page_size: Cell::new(page_size),
             #[cfg(test)]
@@ -534,7 +554,7 @@ impl Ime {
 
     /// 程序 `exe` 是否在斜杠临时英文名单。
     pub fn is_slash_app(&self, exe: &str) -> bool {
-        self.slash_apps.contains(exe)
+        self.slash_apps.borrow().contains(exe)
     }
 
     pub fn slash_enabled(&self) -> bool {
@@ -550,17 +570,12 @@ impl Ime {
 
     /// 菜单"本程序默认中文":切换 `exe` 是否在表并写 `chinese-apps.txt`;返回切换后是否在表。空名不处理。
     pub fn toggle_chinese_app(&self, exe: &str) -> bool {
-        if exe.is_empty() {
-            return false;
-        }
-        let on = self.apps.borrow_mut().toggle(exe);
-        log::line(&format!("菜单:本程序默认中文 {exe} {}", if on { "加入" } else { "移除" }));
-        match &self.apps_path {
-            Some(p) if self.apps_writable.get() => write_apps(p, &self.apps.borrow()),
-            Some(p) => log::line(&format!("{p:?} 启动时读不出,只改内存不写回")),
-            None => {}
-        }
-        on
+        toggle_app(&self.apps, self.apps_path.as_deref(), self.apps_writable.get(), exe, "本程序默认中文")
+    }
+
+    /// 菜单"本程序斜杠临时英文":切换 `exe` 是否在 `slash-apps.txt`;返回切换后是否在表。空名不处理。
+    pub fn toggle_slash_app(&self, exe: &str) -> bool {
+        toggle_app(&self.slash_apps, self.slash_apps_path.as_deref(), self.slash_apps_writable.get(), exe, "本程序斜杠临时英文")
     }
 
     /// 菜单"打开数据目录":目录不存在先建(从未选过词时还没有),再用资源管理器打开。

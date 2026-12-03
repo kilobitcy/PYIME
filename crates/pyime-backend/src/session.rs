@@ -271,7 +271,7 @@ impl Session {
                 }
             }
             "onMenu" if req["id"] == tray::MODE_ICON => {
-                resp["return"] = tray::menu(self.ime.user_file_changed(), &self.ime.fuzzy(), &self.exe, self.ime.is_chinese_app(&self.exe), self.ime.page_size(), self.ime.slash_enabled())
+                resp["return"] = tray::menu(self.ime.user_file_changed(), &self.ime.fuzzy(), &self.exe, self.ime.is_chinese_app(&self.exe), self.ime.page_size(), self.ime.slash_enabled(), self.ime.is_slash_app(&self.exe))
             }
             "onCommand" => self.on_command(req, &mut resp),
             _ => {}
@@ -369,6 +369,12 @@ impl Session {
                 if !self.composing() && self.english == chinese {
                     self.toggle_english(resp);
                 }
+                true
+            }
+            (tray::CMD_SLASH_APP, tray::COMMAND_MENU) if self.exe.is_empty() => false,
+            (tray::CMD_SLASH_APP, tray::COMMAND_MENU) => {
+                self.ime.toggle_slash_app(&self.exe);
+                self.end_slash("本程序开关");
                 true
             }
             (tray::CMD_OPEN_DIR, tray::COMMAND_MENU) => {

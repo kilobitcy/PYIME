@@ -17,6 +17,8 @@ pub const CMD_CHINESE_APP: u64 = 14;
 pub const CMD_TYPO: u64 = 15;
 /// 菜单"斜杠命令临时英文"(勾选即开)。
 pub const CMD_SLASH: u64 = 16;
+/// 菜单"本程序斜杠临时英文"(勾选即写 slash-apps.txt)。
+pub const CMD_SLASH_APP: u64 = 17;
 /// 模糊音子菜单:第 i 对规则的 id 为 `CMD_FUZZY + i`(i < 10,下标同 `FuzzyConfig::rule_names`)。
 pub const CMD_FUZZY: u64 = 20;
 /// 每页候选数子菜单:选 n 个的 id 为 `CMD_PAGE + n`。
@@ -50,8 +52,8 @@ pub fn mode_change(english: bool) -> Value {
 }
 
 /// 右键菜单;`user_changed` 为真(user.txt 被外部修改、尚未重载)时重载项带提示;`fuzzy` 决定模糊音子菜单与按键纠错的勾选;
-/// `exe` 为宿主程序名(空则"本程序默认中文"置灰),`chinese_app` 为它是否在默认中文列表里;`page_size` 为当前每页候选数;`slash_on` 为斜杠临时英文开关。
-pub fn menu(user_changed: bool, fuzzy: &FuzzyConfig, exe: &str, chinese_app: bool, page_size: usize, slash_on: bool) -> Value {
+/// `exe` 为宿主程序名(空则"本程序默认中文"置灰),`chinese_app` 为它是否在默认中文列表里;`page_size` 为当前每页候选数;`slash_on` 为斜杠临时英文开关,`slash_app` 为宿主程序是否在斜杠名单里。
+pub fn menu(user_changed: bool, fuzzy: &FuzzyConfig, exe: &str, chinese_app: bool, page_size: usize, slash_on: bool, slash_app: bool) -> Value {
     let reload = if user_changed { "重新加载用户词库(文件已修改)" } else { "重新加载用户词库" };
     let rules: Vec<Value> = FuzzyConfig::rule_names()
         .into_iter()
@@ -64,6 +66,11 @@ pub fn menu(user_changed: bool, fuzzy: &FuzzyConfig, exe: &str, chinese_app: boo
     } else {
         json!({ "text": format!("本程序默认中文({exe})"), "id": CMD_CHINESE_APP, "checked": chinese_app })
     };
+    let slash_item = if exe.is_empty() {
+        json!({ "text": "本程序斜杠临时英文", "id": CMD_SLASH_APP, "enabled": false })
+    } else {
+        json!({ "text": format!("本程序斜杠临时英文({exe})"), "id": CMD_SLASH_APP, "checked": slash_app })
+    };
     json!([
         { "text": format!("PYIME {}", env!("CARGO_PKG_VERSION")), "id": CMD_VERSION, "enabled": false },
         {},
@@ -72,6 +79,7 @@ pub fn menu(user_changed: bool, fuzzy: &FuzzyConfig, exe: &str, chinese_app: boo
         { "text": "斜杠命令临时英文", "id": CMD_SLASH, "checked": slash_on },
         { "text": "每页候选数", "submenu": pages },
         app,
+        slash_item,
         {},
         { "text": "编辑用户词库…", "id": CMD_EDIT_USER },
         { "text": reload, "id": CMD_RELOAD_USER },

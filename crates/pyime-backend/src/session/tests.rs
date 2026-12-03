@@ -929,7 +929,7 @@ fn 右键菜单含版本与三项命令() {
     assert_eq!(m[0]["enabled"], false);
     assert_eq!(m[1], json!({}));
     let texts: Vec<&str> = m.iter().filter_map(|i| i["text"].as_str()).collect();
-    assert_eq!(texts[1..], ["模糊音", "按键纠错", "斜杠命令临时英文", "每页候选数", "本程序默认中文", "编辑用户词库…", "重新加载用户词库", "打开数据目录"]);
+    assert_eq!(texts[1..], ["模糊音", "按键纠错", "斜杠命令临时英文", "每页候选数", "本程序默认中文", "本程序斜杠临时英文", "编辑用户词库…", "重新加载用户词库", "打开数据目录"]);
     assert!(m.iter().filter(|i| i.get("text").is_some() && i.get("submenu").is_none()).all(|i| i["id"].as_u64().unwrap() >= 1));
 }
 
@@ -986,7 +986,7 @@ fn 菜单命令分发到编辑_重载与打开目录() {
     assert_eq!(s.ime.take_launched(), vec![format!("notepad.exe {}", p.display())]);
     std::fs::write(&p, "ni\t泥\t9").unwrap();
     let r = s.handle(&json!({"method": "onMenu", "seqNum": 7, "id": "windows-mode-icon"}));
-    assert_eq!(r["return"][9]["text"], "重新加载用户词库(文件已修改)");
+    assert_eq!(r["return"][10]["text"], "重新加载用户词库(文件已修改)");
     assert_eq!(menu_cmd(&mut s, 12)["return"], true);
     assert!(s.ime.user_export().contains("ni\t泥\t9"));
     assert_eq!(menu_cmd(&mut s, 13)["return"], true);
@@ -1507,4 +1507,46 @@ fn 托盘斜杠开关即时生效并写盘() {
     key(&mut s, "filterKeyDown", SLASH);
     assert!(s.slash.is_none());
     assert_eq!(std::fs::read_to_string(p.with_file_name("fuzzy.txt")).unwrap(), "斜杠英文\n");
+}
+
+fn slash_app_item(s: &mut Session) -> Value {
+    let r = s.handle(&json!({"method": "onMenu", "seqNum": 5, "id": "windows-mode-icon"}));
+    r["return"].as_array().unwrap().iter().find(|i| i["id"] == tray::CMD_SLASH_APP).unwrap().clone()
+}
+
+#[test]
+fn 本程序斜杠临时英文_菜单项显示程序名与勾选() {
+    let p = crate::ime::temp_user_path("slash-app-item");
+    let mut s = app_session(&p, "notepad.exe");
+    let item = slash_app_item(&mut s);
+    assert_eq!(item["text"], "本程序斜杠临时英文(notepad.exe)");
+    assert_eq!(item["checked"], false);
+    let mut s = app_session(&p, "claude.exe");
+    assert_eq!(slash_app_item(&mut s)["checked"], true);
+    let mut s = app_session(&p, "");
+    let item = slash_app_item(&mut s);
+    assert_eq!(item["text"], "本程序斜杠临时英文");
+    assert_eq!(item["enabled"], false);
+    assert_eq!(menu_cmd(&mut s, tray::CMD_SLASH_APP)["return"], false);
+}
+
+#[test]
+fn 本程序斜杠临时英文_勾选写盘并立即生效() {
+    let p = crate::ime::temp_user_path("slash-app-toggle");
+    let f = p.with_file_name("slash-apps.txt");
+    let mut s = app_session(&p, "notepad.exe");
+    s.english = false;
+    key(&mut s, "filterKeyDown", SLASH);
+    assert!(s.slash.is_none()); // 名单外
+    assert_eq!(menu_cmd(&mut s, tray::CMD_SLASH_APP)["return"], true);
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "claude.exe\nWindowsTerminal.exe\nCode.exe\nnotepad.exe\n");
+    key(&mut s, "filterKeyDown", SLASH);
+    assert!(s.slash.is_some());
+    // 取消勾选:移出名单并结束当前临时英文
+    assert_eq!(menu_cmd(&mut s, tray::CMD_SLASH_APP)["return"], true);
+    assert!(s.slash.is_none());
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "claude.exe\nWindowsTerminal.exe\nCode.exe\n");
+    // 重启后读回
+    let mut s = app_session(&p, "notepad.exe");
+    assert_eq!(slash_app_item(&mut s)["checked"], false);
 }
