@@ -29,6 +29,8 @@ const BACK_DEDUP: Duration = Duration::from_millis(15);
 const INJECT_ECHO: Duration = Duration::from_millis(300);
 /// 组合用的 Shift(按住打大写)松开后,这么短时间内又按下的单击 Shift 视为误触,不切中英文。
 const SHIFT_GUARD: Duration = Duration::from_millis(300);
+/// 斜杠临时英文:距上次按键这么久,下一次按键前先结束(兜底鼠标切焦点等输入法看不到的操作)。
+const SLASH_IDLE: Duration = Duration::from_secs(10);
 /// 候选窗字体与字号(PIME 只允许改这两项外观)。
 const CAND_FONT: &str = "Microsoft YaHei UI";
 const CAND_FONT_SIZE: i64 = 12; // 按微信输入法截图实测换算(候选字宽为原 16 号的 0.76 倍)
@@ -124,11 +126,14 @@ pub struct Session {
     win8: bool,
     /// 宿主程序的 exe 文件名(取不到为空),托盘"本程序默认中文"用。
     exe: String,
+    /// 斜杠临时英文:`/` 之后到结束键之前,所有键放行;值为最近一次按键时刻。不改 `english`。
+    slash: Option<Instant>,
+    slash_idle: Duration,
 }
 
 impl Session {
     pub fn new(ime: Rc<Ime>) -> Session {
-        Session { ime, pending: String::new(), input: String::new(), cands: Vec::new(), typed_all: String::new(), context: String::new(), segments: 0, typo_seg: false, page: 0, cursor: 0, english: false, shift_pending: false, shift_combo_up: None, shift_misfire: false, shift_guard: SHIFT_GUARD, toggle_on_up: false, learned: Vec::new(), last: None, after_digit: false, quote_open: [false; 2], closers: Vec::new(), injected: None, inject_echo: INJECT_ECHO, back_counted: None, peak: None, deleting: false, caps: String::new(), caps_down: None, win8: false, exe: String::new() }
+        Session { ime, pending: String::new(), input: String::new(), cands: Vec::new(), typed_all: String::new(), context: String::new(), segments: 0, typo_seg: false, page: 0, cursor: 0, english: false, shift_pending: false, shift_combo_up: None, shift_misfire: false, shift_guard: SHIFT_GUARD, toggle_on_up: false, learned: Vec::new(), last: None, after_digit: false, quote_open: [false; 2], closers: Vec::new(), injected: None, inject_echo: INJECT_ECHO, back_counted: None, peak: None, deleting: false, caps: String::new(), caps_down: None, win8: false, exe: String::new(), slash: None, slash_idle: SLASH_IDLE }
     }
 
     /// 新连接的会话:宿主 `exe` 在 `chinese-apps.txt` 里则默认中文,否则默认英文。
@@ -153,7 +158,7 @@ impl Session {
 
     /// 该键是否由输入法接管(拼音串存在时,编辑/翻页/数字键也接管;Ctrl+数字不选词,Ctrl+Shift+数字删除学习)。
     fn wants_key(&self, key: i64, shift_down: bool, ctrl_down: bool) -> bool {
-        if self.english {
+        if self.english || self.slash.is_some() {
             return false;
         }
         if (65..=90).contains(&key) {
@@ -187,8 +192,13 @@ impl Session {
                 // 宿主没调 onKeyUp(少见):下一次按下时补切换,不提示。
                 // 组字中不补:这里是无编辑会话的回复,flush_raw 的 commitString 会丢,会话与应用失同步,故丢掉这次切换
                 if std::mem::take(&mut self.toggle_on_up) && !self.composing() {
-                    self.toggle_english(&mut resp);
+                    if self.slash.is_some() {
+                        self.end_slash("Shift");
+                    } else {
+                        self.toggle_english(&mut resp);
+                    }
                 }
+                self.slash_step(req, key);
                 if is_shift && !self.shift_pending {
                     self.shift_misfire = self.shift_combo_up.is_some_and(|t| t.elapsed() < self.shift_guard);
                 }
@@ -223,7 +233,11 @@ impl Session {
                         resp["return"] = json!(true);
                     }
                 } else if is_shift && std::mem::take(&mut self.toggle_on_up) {
-                    self.toggle_english(&mut resp);
+                    if self.slash.is_some() {
+                        self.end_slash("Shift");
+                    } else {
+                        self.toggle_english(&mut resp);
+                    }
                     resp["showMessage"] = json!({ "message": if self.english { "英" } else { "中" }, "duration": 1 });
                     // 回 false:libIME2 的 OnKeyUp 在同步编辑会话里执行 onKeyUp 后才按返回值决定是否吃键,
                     // 上屏与提示照常生效,宿主仍收到 Shift↑(网页靠 keyup 记 Shift 状态,JetBrains 双击 Shift 依赖它);
@@ -250,7 +264,12 @@ impl Session {
                 resp["addButton"] = json!([tray::mode_button(self.english)]);
                 resp["english"] = json!(self.english);
             }
-            "onDeactivate" if self.win8 => resp["removeButton"] = json!([tray::MODE_ICON]),
+            "onDeactivate" => {
+                self.end_slash("失活");
+                if self.win8 {
+                    resp["removeButton"] = json!([tray::MODE_ICON]);
+                }
+            }
             "onMenu" if req["id"] == tray::MODE_ICON => {
                 resp["return"] = tray::menu(self.ime.user_file_changed(), &self.ime.fuzzy(), &self.exe, self.ime.is_chinese_app(&self.exe), self.ime.page_size())
             }
@@ -260,8 +279,44 @@ impl Session {
         resp
     }
 
+    fn end_slash(&mut self, why: &str) {
+        if self.slash.take().is_some() {
+            crate::log::line(&format!("斜杠临时英文结束:{why}"));
+        }
+    }
+
+    /// 按键到达时先收尾(超时、结束键)或刷新计时,再判断本键是否触发进入。结束键本身照常放行。
+    fn slash_step(&mut self, req: &Value, key: i64) {
+        if let Some(t) = self.slash {
+            if t.elapsed() >= self.slash_idle {
+                self.end_slash("超时");
+            } else if let Some(why) = match key {
+                VK_SPACE => Some("空格"),
+                9 => Some("Tab"),
+                VK_RETURN => Some("回车"),
+                VK_ESCAPE => Some("Esc"),
+                VK_BACK => Some("退格"),
+                _ => None,
+            } {
+                self.end_slash(why);
+            } else {
+                self.slash = Some(Instant::now());
+            }
+        }
+        let down = |i: usize| req["keyStates"][i].as_u64().unwrap_or(0) & 0x80 != 0;
+        if !self.english && !self.composing() && !down(17) && !down(18) && self.ime.slash_enabled()
+            && self.ime.is_slash_app(&self.exe) && punct::typed_char(req) == Some('/')
+        {
+            if self.slash.is_none() {
+                crate::log::line(&format!("斜杠临时英文开始:{}", self.exe));
+            }
+            self.slash = Some(Instant::now());
+        }
+    }
+
     /// 单击 Shift:切换中/英文;切到英文时把未上屏的内容按拼音原样上屏。
     fn toggle_english(&mut self, resp: &mut Value) {
+        self.end_slash("切换中英");
         self.english = !self.english;
         if self.english && self.composing() {
             let text = self.flush_raw();
@@ -545,7 +600,7 @@ impl Session {
     /// 中文状态下该键若是要转换的标点,返回其映射。组字时翻页用的 `[` `]` `-` `=` 不转换。
     fn punct_for(&self, req: &Value, key: i64) -> Option<Mapped> {
         let down = |i: usize| req["keyStates"][i].as_u64().unwrap_or(0) & 0x80 != 0;
-        if self.english || down(17) || down(18) || (65..=90).contains(&key) {
+        if self.english || self.slash.is_some() || down(17) || down(18) || (65..=90).contains(&key) {
             return None;
         }
         if self.composing() && matches!(key, VK_MINUS | VK_EQUALS | VK_LBRACKET | VK_RBRACKET) {

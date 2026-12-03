@@ -1346,3 +1346,146 @@ fn 斜杠开关写入并保留于fuzzy() {
     ime.toggle_slash();
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "纠错\n");
 }
+
+const SLASH: i64 = 191;
+const TAB: i64 = 9;
+
+fn slash_session() -> Session {
+    let mut s = Session::open(Ime::with_engine(engine()), "claude.exe");
+    s.english = false; // 名单程序默认英文,用户已切到中文
+    s
+}
+
+fn key_mod(s: &mut Session, method: &str, code: i64, ctrl: bool) -> Value {
+    let mut st = vec![0u8; 256];
+    if ctrl {
+        st[17] = 0x80;
+    }
+    s.handle(&json!({"method": method, "seqNum": 7, "keyCode": code, "keyStates": st}))
+}
+
+#[test]
+fn 斜杠后字母放行不组字_空格结束() {
+    let mut s = slash_session();
+    assert_eq!(key(&mut s, "filterKeyDown", SLASH)["return"], false);
+    assert!(s.slash.is_some());
+    assert_eq!(key(&mut s, "filterKeyDown", N)["return"], false);
+    assert!(!s.composing());
+    assert_eq!(key(&mut s, "filterKeyDown", VK_SPACE)["return"], false);
+    assert!(s.slash.is_none());
+    assert_eq!(key(&mut s, "filterKeyDown", N)["return"], true);
+}
+
+#[test]
+fn 斜杠的重复filterKeyDown不影响() {
+    let mut s = slash_session();
+    key(&mut s, "filterKeyDown", SLASH);
+    key(&mut s, "filterKeyDown", SLASH);
+    assert!(s.slash.is_some());
+    assert_eq!(key(&mut s, "filterKeyDown", N)["return"], false);
+}
+
+#[test]
+fn tab_回车_esc_退格各自结束() {
+    for code in [TAB, VK_RETURN, VK_ESCAPE, VK_BACK] {
+        let mut s = slash_session();
+        key(&mut s, "filterKeyDown", SLASH);
+        key(&mut s, "filterKeyDown", code);
+        assert!(s.slash.is_none(), "键 {code}");
+        assert_eq!(key(&mut s, "filterKeyDown", N)["return"], true, "键 {code}");
+    }
+}
+
+#[test]
+fn ctrl_tab也结束_方向键不结束() {
+    let mut s = slash_session();
+    key(&mut s, "filterKeyDown", SLASH);
+    key(&mut s, "filterKeyDown", VK_DOWN);
+    key(&mut s, "filterKeyDown", VK_UP);
+    assert!(s.slash.is_some());
+    key_mod(&mut s, "filterKeyDown", TAB, true);
+    assert!(s.slash.is_none());
+}
+
+#[test]
+fn 不触发的情形() {
+    // 名单外
+    let mut s = Session::open(Ime::with_engine(engine()), "notepad.exe");
+    s.english = false;
+    key(&mut s, "filterKeyDown", SLASH);
+    assert!(s.slash.is_none());
+    // 英文模式
+    let mut s = Session::open(Ime::with_engine(engine()), "claude.exe");
+    key(&mut s, "filterKeyDown", SLASH);
+    assert!(s.slash.is_none());
+    // 组字中
+    let mut s = slash_session();
+    press(&mut s, &[N, I]);
+    key(&mut s, "filterKeyDown", SLASH);
+    assert!(s.slash.is_none());
+    // Shift+/ 即 ?
+    let mut s = slash_session();
+    let mut st = vec![0u8; 256];
+    st[16] = 0x80;
+    s.handle(&json!({"method": "filterKeyDown", "seqNum": 7, "keyCode": SLASH, "keyStates": st}));
+    assert!(s.slash.is_none());
+    // Ctrl+/
+    let mut s = slash_session();
+    key_mod(&mut s, "filterKeyDown", SLASH, true);
+    assert!(s.slash.is_none());
+}
+
+#[test]
+fn 空闲超时后下一键按中文处理() {
+    let mut s = slash_session();
+    s.slash_idle = Duration::from_millis(30);
+    key(&mut s, "filterKeyDown", SLASH);
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(key(&mut s, "filterKeyDown", N)["return"], true);
+    assert!(s.slash.is_none());
+}
+
+#[test]
+fn 按键刷新空闲计时() {
+    let mut s = slash_session();
+    s.slash_idle = Duration::from_millis(80);
+    key(&mut s, "filterKeyDown", SLASH);
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(key(&mut s, "filterKeyDown", N)["return"], false);
+    }
+}
+
+#[test]
+fn 单击shift结束临时英文而不切到英文() {
+    let mut s = slash_session();
+    key(&mut s, "filterKeyDown", SLASH);
+    let r = shift_click(&mut s);
+    assert!(s.slash.is_none());
+    assert!(!s.english);
+    assert_eq!(r["showMessage"]["message"], "中");
+    assert_eq!(key(&mut s, "filterKeyDown", N)["return"], true);
+}
+
+#[test]
+fn shift补切换路径也只结束临时英文() {
+    let mut s = slash_session();
+    key(&mut s, "filterKeyDown", SLASH);
+    key(&mut s, "filterKeyDown", 16);
+    key(&mut s, "filterKeyUp", 16); // 宿主不调 onKeyUp:toggle_on_up 留到下次按下
+    key(&mut s, "filterKeyDown", N);
+    assert!(s.slash.is_none());
+    assert!(!s.english);
+}
+
+#[test]
+fn 托盘切换与失活结束() {
+    let mut s = slash_session();
+    key(&mut s, "filterKeyDown", SLASH);
+    left_click(&mut s);
+    assert!(s.slash.is_none());
+    let mut s = slash_session(); // 非 Win8:onDeactivate 也要结束
+    key(&mut s, "filterKeyDown", SLASH);
+    s.handle(&json!({"method": "onDeactivate", "seqNum": 3}));
+    assert!(s.slash.is_none());
+}
