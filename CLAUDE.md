@@ -14,7 +14,7 @@ Windows 11 拼音输入法。目标:界面与功能像微信输入法一样简�
 
 ## Project Layout
 - `crates/pyime-engine`:引擎(`dict` fst 词典、`rime` 词库导入、`pinyin` 音节表与切分格、`fuzzy` 10 对模糊音、`engine` 候选生成与整句 Viterbi、`user` 用户学习、`english` 英文词表与回车学习、`symbol` 符号表(精确整段词后附加符号)、`typo` 按键纠错(输入能完整切成音节且无精确整段词时,查改一处的整段词,第 2 位));`pyime-dict-build` 编译词典、`pyime-en-build` 编译英文词表 `pyime.en`(自带 IT 词表 `installer/en_it.txt`)。
-- `crates/pyime-backend`:服务进程 `pyime-server.exe`(`--supervise` 监护并重启 worker,`supervise.rs`;`--worker` 管道服务端 `pipe.rs` + `session`/`ime`/`tray`/`log`;`--quit` 让监护进程连同 worker 退出);词典 `pyime.dict`、英文词表 `pyime.en`、符号表 `symbols.txt`(自带 `installer/symbols.txt`)放在 `pyime-server.exe` 同目录,用户数据 `%LOCALAPPDATA%\PYIME\user.txt`,用户英文词表 `en.txt`、回车学习计数 `en_learned.txt`、模糊音开关 `fuzzy.txt`(每行一个关闭的规则名,如 `r=l`;含一行 `纠错` 表示关闭按键纠错;含一行 首键暂存 表示关闭首键暂存补发,改后重启输入法生效;含一行 `每页候选数=N`(3–9,缺省 6 不写)设每页候选数;含一行 `斜杠英文` 表示关闭斜杠临时英文;不存在即全开)同目录、斜杠临时英文程序列表 `slash-apps.txt`(缺省 claude.exe/WindowsTerminal.exe/Code.exe;托盘可勾选本程序,手改后重启输入法生效)、默认中文程序列表 `chinese-apps.txt`(每行一个 exe 名,不分大小写;不在表的程序默认英文;文件不存在时写入 Weixin.exe/WeChat.exe/wps.exe/et.exe/wpp.exe,想全英文请留空文件)。
+- `crates/pyime-backend`:服务进程 `pyime-server.exe`(`--supervise` 监护并重启 worker,`supervise.rs`;`--worker` 管道服务端 `pipe.rs` + `session`/`ime`/`tray`/`log`;`--quit` 让监护进程连同 worker 退出);词典 `pyime.dict`、英文词表 `pyime.en`、符号表 `symbols.txt`(自带 `installer/symbols.txt`)放在 `pyime-server.exe` 同目录,用户数据 `%LOCALAPPDATA%\PYIME\user.txt`,用户英文词表 `en.txt`、回车学习计数 `en_learned.txt`、模糊音开关 `fuzzy.txt`(每行一个关闭的规则名,如 `r=l`;含一行 `纠错` 表示关闭按键纠错;含一行 首键暂存 表示关闭首键暂存补发,改后重启输入法生效;含一行 `每页候选数=N`(3–9,缺省 6 不写)设每页候选数;不存在即全开)同目录、斜杠临时英文程序列表 `slash-apps.txt`(缺省 claude.exe/WindowsTerminal.exe/Code.exe;托盘可勾选本程序,手改后重启输入法生效)、默认中文程序列表 `chinese-apps.txt`(每行一个 exe 名,不分大小写;不在表的程序默认英文;文件不存在时写入 Weixin.exe/WeChat.exe/wps.exe/et.exe/wpp.exe,想全英文请留空文件)。
 - `scripts/package.sh <版本>`:测试 + 交叉编译 + 编词典 + makensis 一条龙(rime-ice 默认在 /tmp/rime-ice)。
 - `scripts/windows/`:托盘菜单不可用(输入法卡死)时的备用办法,用户手工改 `user.txt` 后使其生效(`edit-user.bat` 停输入法→记事本编辑→重启;`reload-user.bat` 直接重启;逻辑在 `user-reload.ps1`,含备份、UTF-8 校验、去 BOM/CRLF)。ps1 须存为 UTF-8 BOM + CRLF,bat 保持纯 ASCII。
 - 调参观察:`PYIME_DICT=… cargo test -p pyime-engine --release --test real_engine -- --ignored --nocapture`(`PYIME_INPUTS` 指定拼音)。
@@ -86,7 +86,7 @@ Windows 11 拼音输入法。目标:界面与功能像微信输入法一样简�
 
 ### 托盘图标与菜单(设计 `docs/superpowers/specs/2026-10-22-tray-menu-design.md`)
 - Win8+ 托盘 `windows-mode-icon`:`onActivate` 加、`onDeactivate` 删;左键切中英(组字中忽略:onCommand 回复无编辑会话);Shift 切换同步 `changeButton`。单击 Shift 在带编辑会话的 `onKeyUp` 切换(`filterKeyUp` 只回 true),回复带 `showMessage` 在光标旁闪"中/英"约 1 秒;托盘、菜单切换不提示。
-- 右键菜单:版本(置灰)/模糊音 ▸(10 对逐项勾选,即时生效、写 `fuzzy.txt`;0.1.16 加,待实机验证)/按键纠错(勾选即开,写 `fuzzy.txt`;待实机验证)/斜杠命令临时英文(勾选即开,写 `fuzzy.txt`)/每页候选数 ▸(3–9 单选,即时生效、写 `fuzzy.txt`;0.1.23 加,待实机验证)/本程序默认中文(<exe>)(勾选即写 chinese-apps.txt 并切当前会话;组字中只改列表;取不到 exe 置灰;0.1.17 加,待实机验证)/本程序斜杠临时英文(<exe>)(勾选即写 slash-apps.txt,即时生效;取不到 exe 置灰)/编辑用户词库…/重新加载用户词库/打开数据目录;命令 id 见 `tray.rs`。
+- 右键菜单:版本(置灰)/模糊音 ▸(10 对逐项勾选,即时生效、写 `fuzzy.txt`;0.1.16 加,待实机验证)/按键纠错(勾选即开,写 `fuzzy.txt`;待实机验证)/每页候选数 ▸(3–9 单选,即时生效、写 `fuzzy.txt`;0.1.23 加,待实机验证)/本程序默认中文(<exe>)(勾选即写 chinese-apps.txt 并切当前会话;组字中只改列表;取不到 exe 置灰;0.1.17 加,待实机验证)/本程序斜杠临时英文(<exe>)(勾选即写 slash-apps.txt,即时生效;取不到 exe 置灰)/编辑用户词库…/重新加载用户词库/打开数据目录;命令 id 见 `tray.rs`。
 - 图标为 PIME 原版黑字,深色任务栏可读性待实机确认。
 - `onCommand`/`onMenu` 回复无 EditSession,不得带 `showMessage`/`commitString`/`compositionString`/候选(`tsf/` 下 `PIMEClient.cpp` 的 `updateMessageWindow` 在判空前执行,会崩宿主)。
 - 菜单起的子进程(记事本/资源管理器)三路 stdio 置空(`ime.rs` `launch`);服务端经命名管道通信,不再有 stdin/stdout 管道句柄被继承的问题。
@@ -118,4 +118,4 @@ Windows 11 拼音输入法。目标:界面与功能像微信输入法一样简�
 - 用户短语进整句(2026-11-23):词库外的用户短语(单独学过的 落盘)原只在输入开头匹配,改为从每个可达位置匹配,句中只取多字短语(单字多为简拼/模糊,s→上、n→了 会拼出噪声)。`xianluopan` 出 先落盘;回归零变化;留一法 1749 例首位 1436→1437、前 3 1635→1632(变差多为误选目标或一次性学过的 落列 抢 罗列)。
 - 标点键未经输入法补发(2026-11-23):Mullion 实机日志 log.txt 见逗号只到 filterKeyUp、按下未到输入法(窗口/上下文刚切回后的首键),半角逗号直接进程序。漏键拦截补发由字母扩到 punct.rs 会转换的 20 个标点(美式键位,`MissedKeyWatch.h` `keyForChar`,含 Shift 标点,补发时还原 Shift,物理 Shift 抬起不经服务端)。待实机验证。
 - 0.1.25 已发布(2026-11-23,tag v0.1.25):用户短语进整句、标点键未经输入法补发;均待实机验证。
-- 斜杠命令临时英文(2026-12-03,已随 0.1.26 发布,设计/计划见 `docs/superpowers/`):0.1.26-slashtest 测试包实机验证通过;托盘可按程序勾选(`本程序斜杠临时英文`,test-kit/tsf.txt 第 62 项待验证)。遗留 Minor:`/` 后停 10 秒再单击 Shift 会切到英文(超时先结束,抬起按普通切换)、Ctrl+退格也结束、小键盘 `/` 也触发、`debug_state` 不含临时英文、日志用词。
+- 斜杠命令临时英文(2026-12-03,已随 0.1.26 发布,设计/计划见 `docs/superpowers/`):0.1.26-slashtest 测试包实机验证通过;托盘可按程序勾选(`本程序斜杠临时英文`,test-kit/tsf.txt 第 62 项待验证);原总开关"斜杠命令临时英文"(`fuzzy.txt` 的 `斜杠英文` 行)已于 0.1.26 之后移除(与按程序勾选重复,旧行被忽略),未发版。遗留 Minor:`/` 后停 10 秒再单击 Shift 会切到英文(超时先结束,抬起按普通切换)、Ctrl+退格也结束、小键盘 `/` 也触发、`debug_state` 不含临时英文、日志用词。

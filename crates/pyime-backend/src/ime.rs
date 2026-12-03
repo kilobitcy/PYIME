@@ -39,8 +39,6 @@ pub struct Ime {
     slash_apps: RefCell<AppList>,
     slash_apps_path: Option<PathBuf>,
     slash_apps_writable: Cell<bool>,
-    /// 斜杠临时英文开关;`fuzzy.txt` 含 `斜杠英文` 行即关。
-    slash_on: Cell<bool>,
     /// 候选每页个数(`fuzzy.txt` 的 `每页候选数=N` 行,缺省 `PAGE_SIZE_DEFAULT`)。
     page_size: Cell<usize>,
     /// 测试用:记录"启动外部程序"而不真的启动。
@@ -272,9 +270,6 @@ fn toggle_app(list: &RefCell<AppList>, path: Option<&Path>, writable: bool, exe:
 /// `fuzzy.txt` 中表示关闭首键暂存补发的一行。属于前端功能,引擎不认识,由后端自己读写。
 const STASH_OFF: &str = "首键暂存";
 
-/// `fuzzy.txt` 中表示关闭斜杠命令临时英文的一行。
-const SLASH_OFF: &str = "斜杠英文";
-
 fn line_in(text: &str, line: &str) -> bool {
     text.trim_start_matches('\u{feff}').lines().any(|l| l.trim() == line)
 }
@@ -347,8 +342,6 @@ impl Ime {
         let (apps, apps_writable) = read_apps(chinese_path.as_deref(), &DEFAULTS);
         let slash_path = apps_path(user_path.as_deref(), "slash-apps.txt");
         let (slash_apps, slash_writable) = read_apps(slash_path.as_deref(), &SLASH_DEFAULTS);
-        let fuzzy_text = fuzzy_path(user_path.as_deref()).and_then(|p| read_optional(&p));
-        let slash_on = !fuzzy_text.as_deref().is_some_and(|t| line_in(t, SLASH_OFF));
         let page_size = fuzzy_path(user_path.as_deref()).and_then(|p| read_optional(&p)).map_or(PAGE_SIZE_DEFAULT, |t| page_size_in(&t));
         Rc::new(Ime {
             engine: RefCell::new(engine),
@@ -366,7 +359,6 @@ impl Ime {
             slash_apps: RefCell::new(slash_apps),
             slash_apps_path: slash_path,
             slash_apps_writable: Cell::new(slash_writable),
-            slash_on: Cell::new(slash_on),
             page_size: Cell::new(page_size),
             #[cfg(test)]
             pressed: RefCell::new(Vec::new()),
@@ -537,10 +529,6 @@ impl Ime {
         if self.page_size() != PAGE_SIZE_DEFAULT {
             text.push_str(&format!("{PAGE_SIZE_KEY}{}\n", self.page_size()));
         }
-        if !self.slash_on.get() {
-            text.push_str(SLASH_OFF);
-            text.push('\n');
-        }
         let _ = path.parent().map(std::fs::create_dir_all);
         if let Err(e) = std::fs::write(&path, text) {
             crate::log::line(&format!("写入 {path:?} 失败: {e}"));
@@ -555,17 +543,6 @@ impl Ime {
     /// 程序 `exe` 是否在斜杠临时英文名单。
     pub fn is_slash_app(&self, exe: &str) -> bool {
         self.slash_apps.borrow().contains(exe)
-    }
-
-    pub fn slash_enabled(&self) -> bool {
-        self.slash_on.get()
-    }
-
-    /// 菜单"斜杠命令临时英文":切换并写 `fuzzy.txt`。
-    pub fn toggle_slash(&self) {
-        self.slash_on.set(!self.slash_on.get());
-        crate::log::line(&format!("菜单:斜杠命令临时英文 {}", if self.slash_on.get() { "开" } else { "关" }));
-        self.write_config();
     }
 
     /// 菜单"本程序默认中文":切换 `exe` 是否在表并写 `chinese-apps.txt`;返回切换后是否在表。空名不处理。
