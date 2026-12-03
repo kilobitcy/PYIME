@@ -1,5 +1,5 @@
 //! 全进程共享的输入法状态:引擎(含词典与用户学习数据)及用户数据存盘。
-use crate::apps::ChineseApps;
+use crate::apps::{AppList, DEFAULTS, SLASH_DEFAULTS};
 use crate::log;
 use pyime_engine::dict::{Dict, DictBuilder};
 use pyime_engine::english::{parse_compiled, parse_list, English, TIER_CUSTOM};
@@ -31,10 +31,14 @@ pub struct Ime {
     /// 淘汰删了条目:下次写盘前先把原文件备份为 `user.txt.aged.bak`。
     aged_backup: Cell<bool>,
     /// 默认中文的程序列表(`chinese-apps.txt`);`apps_path` 为 None 时只在内存。
-    apps: RefCell<ChineseApps>,
+    apps: RefCell<AppList>,
     apps_path: Option<PathBuf>,
     /// 启动时文件读不出(如非 UTF-8):勾选只改内存,不覆盖用户的文件。
     apps_writable: Cell<bool>,
+    /// 斜杠临时英文的程序名单(`slash-apps.txt`),只读;启动时读入。
+    slash_apps: AppList,
+    /// 斜杠临时英文开关;`fuzzy.txt` 含 `斜杠英文` 行即关。
+    slash_on: Cell<bool>,
     /// 候选每页个数(`fuzzy.txt` 的 `每页候选数=N` 行,缺省 `PAGE_SIZE_DEFAULT`)。
     page_size: Cell<usize>,
     /// 测试用:记录"启动外部程序"而不真的启动。
@@ -210,36 +214,36 @@ fn fuzzy_path(user: Option<&Path>) -> Option<PathBuf> {
     user.map(|p| p.with_file_name("fuzzy.txt"))
 }
 
-/// 默认中文程序列表 `chinese-apps.txt`:与 `user.txt` 同目录。
-fn apps_path(user: Option<&Path>) -> Option<PathBuf> {
-    user.map(|p| p.with_file_name("chinese-apps.txt"))
+/// 程序名单文件(`chinese-apps.txt`、`slash-apps.txt`):与 `user.txt` 同目录。
+fn apps_path(user: Option<&Path>, name: &str) -> Option<PathBuf> {
+    user.map(|p| p.with_file_name(name))
 }
 
 /// 读入默认中文程序列表,返回 (列表, 能否写回)。文件不存在时写入初始列表;
 /// 读不出(非 UTF-8 等)按空列表处理且不写回;没有数据目录时用内存初始列表。
-fn read_apps(path: Option<&Path>) -> (ChineseApps, bool) {
-    let Some(p) = path else { return (ChineseApps::defaults(), true) };
+fn read_apps(path: Option<&Path>, defaults: &[&str]) -> (AppList, bool) {
+    let Some(p) = path else { return (AppList::from_defaults(defaults), true) };
     match std::fs::read(p) {
         Ok(b) => match String::from_utf8(b) {
-            Ok(t) => (ChineseApps::parse(&t), true),
+            Ok(t) => (AppList::parse(&t), true),
             Err(_) => {
                 log::line(&format!("{p:?} 不是 UTF-8,按空列表处理且不写回"));
-                (ChineseApps::parse(""), false)
+                (AppList::parse(""), false)
             }
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let apps = ChineseApps::defaults();
+            let apps = AppList::from_defaults(defaults);
             write_apps(p, &apps);
             (apps, true)
         }
         Err(e) => {
             log::line(&format!("读取 {p:?} 失败,按空列表处理且不写回: {e}"));
-            (ChineseApps::parse(""), false)
+            (AppList::parse(""), false)
         }
     }
 }
 
-fn write_apps(p: &Path, apps: &ChineseApps) {
+fn write_apps(p: &Path, apps: &AppList) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -251,8 +255,15 @@ fn write_apps(p: &Path, apps: &ChineseApps) {
 /// `fuzzy.txt` 中表示关闭首键暂存补发的一行。属于前端功能,引擎不认识,由后端自己读写。
 const STASH_OFF: &str = "首键暂存";
 
+/// `fuzzy.txt` 中表示关闭斜杠命令临时英文的一行。
+const SLASH_OFF: &str = "斜杠英文";
+
+fn line_in(text: &str, line: &str) -> bool {
+    text.trim_start_matches('\u{feff}').lines().any(|l| l.trim() == line)
+}
+
 fn stash_off_in(text: &str) -> bool {
-    text.trim_start_matches('\u{feff}').lines().any(|l| l.trim() == STASH_OFF)
+    line_in(text, STASH_OFF)
 }
 
 /// `fuzzy.txt` 中候选每页个数的一行:`每页候选数=N`。缺省(或越界)时为 `PAGE_SIZE_DEFAULT`,等于缺省时不写。
@@ -315,8 +326,11 @@ fn load_dict() -> Dict {
 
 impl Ime {
     fn build(engine: Engine, user_path: Option<PathBuf>, en_learned_path: Option<PathBuf>, user_stamp: Option<(SystemTime, u64)>) -> Rc<Ime> {
-        let apps_path = apps_path(user_path.as_deref());
-        let (apps, apps_writable) = read_apps(apps_path.as_deref());
+        let chinese_path = apps_path(user_path.as_deref(), "chinese-apps.txt");
+        let (apps, apps_writable) = read_apps(chinese_path.as_deref(), &DEFAULTS);
+        let (slash_apps, _) = read_apps(apps_path(user_path.as_deref(), "slash-apps.txt").as_deref(), &SLASH_DEFAULTS);
+        let fuzzy_text = fuzzy_path(user_path.as_deref()).and_then(|p| read_optional(&p));
+        let slash_on = !fuzzy_text.as_deref().is_some_and(|t| line_in(t, SLASH_OFF));
         let page_size = fuzzy_path(user_path.as_deref()).and_then(|p| read_optional(&p)).map_or(PAGE_SIZE_DEFAULT, |t| page_size_in(&t));
         Rc::new(Ime {
             engine: RefCell::new(engine),
@@ -329,8 +343,10 @@ impl Ime {
             pruned_day: Cell::new(0),
             aged_backup: Cell::new(false),
             apps: RefCell::new(apps),
-            apps_path,
+            apps_path: chinese_path,
             apps_writable: Cell::new(apps_writable),
+            slash_apps,
+            slash_on: Cell::new(slash_on),
             page_size: Cell::new(page_size),
             #[cfg(test)]
             pressed: RefCell::new(Vec::new()),
@@ -501,6 +517,10 @@ impl Ime {
         if self.page_size() != PAGE_SIZE_DEFAULT {
             text.push_str(&format!("{PAGE_SIZE_KEY}{}\n", self.page_size()));
         }
+        if !self.slash_on.get() {
+            text.push_str(SLASH_OFF);
+            text.push('\n');
+        }
         let _ = path.parent().map(std::fs::create_dir_all);
         if let Err(e) = std::fs::write(&path, text) {
             crate::log::line(&format!("写入 {path:?} 失败: {e}"));
@@ -510,6 +530,22 @@ impl Ime {
     /// 程序 `exe` 是否默认中文。
     pub fn is_chinese_app(&self, exe: &str) -> bool {
         self.apps.borrow().contains(exe)
+    }
+
+    /// 程序 `exe` 是否在斜杠临时英文名单。
+    pub fn is_slash_app(&self, exe: &str) -> bool {
+        self.slash_apps.contains(exe)
+    }
+
+    pub fn slash_enabled(&self) -> bool {
+        self.slash_on.get()
+    }
+
+    /// 菜单"斜杠命令临时英文":切换并写 `fuzzy.txt`。
+    pub fn toggle_slash(&self) {
+        self.slash_on.set(!self.slash_on.get());
+        crate::log::line(&format!("菜单:斜杠命令临时英文 {}", if self.slash_on.get() { "开" } else { "关" }));
+        self.write_config();
     }
 
     /// 菜单"本程序默认中文":切换 `exe` 是否在表并写 `chinese-apps.txt`;返回切换后是否在表。空名不处理。

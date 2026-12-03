@@ -1330,3 +1330,19 @@ fn 每页候选数行越界按默认() {
     let mut s = Session::new(Ime::with_user_path(engine(), p));
     assert_eq!(page_checked(&mut s), ["6"]);
 }
+
+#[test]
+fn 斜杠开关写入并保留于fuzzy() {
+    let p = crate::ime::temp_user_path("slash-off");
+    let f = p.with_file_name("fuzzy.txt");
+    let ime = Ime::with_user_path(engine(), p.clone());
+    assert!(ime.slash_enabled());
+    assert!(ime.is_slash_app("Claude.exe") && !ime.is_slash_app("notepad.exe"));
+    ime.toggle_slash();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "斜杠英文\n");
+    ime.toggle_typo(); // 托盘重写时保留
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "纠错\n斜杠英文\n");
+    assert!(!Ime::with_user_path(engine(), p.clone()).slash_enabled()); // 重启后读回
+    ime.toggle_slash();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "纠错\n");
+}

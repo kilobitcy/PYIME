@@ -1,20 +1,23 @@
-//! 默认中文的程序列表 `chinese-apps.txt`:每行一个 exe 文件名,不区分大小写;不在表里的程序默认英文。
+//! 程序名单(`chinese-apps.txt`、`slash-apps.txt`):每行一个 exe 文件名,不区分大小写。
 
 /// 文件不存在时写入的初始列表。
 pub const DEFAULTS: [&str; 5] = ["Weixin.exe", "WeChat.exe", "wps.exe", "et.exe", "wpp.exe"];
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct ChineseApps(Vec<String>);
+/// `slash-apps.txt` 文件不存在时写入的初始列表。
+pub const SLASH_DEFAULTS: [&str; 3] = ["claude.exe", "WindowsTerminal.exe", "Code.exe"];
 
-impl ChineseApps {
-    pub fn defaults() -> ChineseApps {
-        ChineseApps(DEFAULTS.iter().map(|s| s.to_string()).collect())
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppList(Vec<String>);
+
+impl AppList {
+    pub fn from_defaults(defaults: &[&str]) -> AppList {
+        AppList(defaults.iter().map(|s| s.to_string()).collect())
     }
 
     /// 解析文件内容:去 BOM,按行去首尾空白(含 CR),忽略空行。
-    pub fn parse(text: &str) -> ChineseApps {
+    pub fn parse(text: &str) -> AppList {
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        ChineseApps(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+        AppList(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
     }
 
     /// `exe` 是否在表(不区分大小写);空名不在表。
@@ -45,19 +48,28 @@ mod tests {
 
     #[test]
     fn 初始列表含微信与wps三件套() {
-        let a = ChineseApps::defaults();
+        let a = AppList::from_defaults(&DEFAULTS);
         assert_eq!(a.export(), "Weixin.exe\nWeChat.exe\nwps.exe\net.exe\nwpp.exe\n");
     }
 
     #[test]
+    fn 斜杠缺省名单() {
+        let a = AppList::from_defaults(&SLASH_DEFAULTS);
+        assert!(a.contains("CLAUDE.EXE"));
+        assert!(a.contains("WindowsTerminal.exe"));
+        assert!(a.contains("code.exe"));
+        assert!(!a.contains("notepad.exe"));
+    }
+
+    #[test]
     fn 解析去bom_crlf_空白与空行() {
-        let a = ChineseApps::parse("\u{feff}Weixin.exe\r\n\r\n  wps.exe  \n");
+        let a = AppList::parse("\u{feff}Weixin.exe\r\n\r\n  wps.exe  \n");
         assert_eq!(a.export(), "Weixin.exe\nwps.exe\n");
     }
 
     #[test]
     fn 匹配不区分大小写_空名不在表() {
-        let a = ChineseApps::parse("Weixin.exe\n");
+        let a = AppList::parse("Weixin.exe\n");
         assert!(a.contains("WEIXIN.EXE"));
         assert!(a.contains("weixin.exe"));
         assert!(!a.contains("notepad.exe"));
@@ -66,7 +78,7 @@ mod tests {
 
     #[test]
     fn 切换加入与移除() {
-        let mut a = ChineseApps::parse("Weixin.exe\n");
+        let mut a = AppList::parse("Weixin.exe\n");
         assert!(a.toggle("Notepad.exe"));
         assert_eq!(a.export(), "Weixin.exe\nNotepad.exe\n");
         assert!(!a.toggle("weixin.exe"));
@@ -75,6 +87,6 @@ mod tests {
 
     #[test]
     fn 空文件即空列表() {
-        assert_eq!(ChineseApps::parse("").export(), "");
+        assert_eq!(AppList::parse("").export(), "");
     }
 }
