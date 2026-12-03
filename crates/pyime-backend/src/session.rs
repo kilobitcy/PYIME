@@ -271,7 +271,7 @@ impl Session {
                 }
             }
             "onMenu" if req["id"] == tray::MODE_ICON => {
-                resp["return"] = tray::menu(self.ime.user_file_changed(), &self.ime.fuzzy(), &self.exe, self.ime.is_chinese_app(&self.exe), self.ime.page_size())
+                resp["return"] = tray::menu(self.ime.user_file_changed(), &self.ime.fuzzy(), &self.exe, self.ime.is_chinese_app(&self.exe), self.ime.page_size(), self.ime.slash_enabled())
             }
             "onCommand" => self.on_command(req, &mut resp),
             _ => {}
@@ -378,6 +378,11 @@ impl Session {
             }
             (tray::CMD_TYPO, tray::COMMAND_MENU) => {
                 self.ime.toggle_typo();
+                true
+            }
+            (tray::CMD_SLASH, tray::COMMAND_MENU) => {
+                self.ime.toggle_slash();
+                self.end_slash("开关");
                 true
             }
             (id, tray::COMMAND_MENU) if crate::ime::PAGE_SIZES.contains(&(id.wrapping_sub(tray::CMD_PAGE) as usize)) => {

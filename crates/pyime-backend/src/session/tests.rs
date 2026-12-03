@@ -929,7 +929,7 @@ fn 右键菜单含版本与三项命令() {
     assert_eq!(m[0]["enabled"], false);
     assert_eq!(m[1], json!({}));
     let texts: Vec<&str> = m.iter().filter_map(|i| i["text"].as_str()).collect();
-    assert_eq!(texts[1..], ["模糊音", "按键纠错", "每页候选数", "本程序默认中文", "编辑用户词库…", "重新加载用户词库", "打开数据目录"]);
+    assert_eq!(texts[1..], ["模糊音", "按键纠错", "斜杠命令临时英文", "每页候选数", "本程序默认中文", "编辑用户词库…", "重新加载用户词库", "打开数据目录"]);
     assert!(m.iter().filter(|i| i.get("text").is_some() && i.get("submenu").is_none()).all(|i| i["id"].as_u64().unwrap() >= 1));
 }
 
@@ -986,7 +986,7 @@ fn 菜单命令分发到编辑_重载与打开目录() {
     assert_eq!(s.ime.take_launched(), vec![format!("notepad.exe {}", p.display())]);
     std::fs::write(&p, "ni\t泥\t9").unwrap();
     let r = s.handle(&json!({"method": "onMenu", "seqNum": 7, "id": "windows-mode-icon"}));
-    assert_eq!(r["return"][8]["text"], "重新加载用户词库(文件已修改)");
+    assert_eq!(r["return"][9]["text"], "重新加载用户词库(文件已修改)");
     assert_eq!(menu_cmd(&mut s, 12)["return"], true);
     assert!(s.ime.user_export().contains("ni\t泥\t9"));
     assert_eq!(menu_cmd(&mut s, 13)["return"], true);
@@ -1488,4 +1488,23 @@ fn 托盘切换与失活结束() {
     key(&mut s, "filterKeyDown", SLASH);
     s.handle(&json!({"method": "onDeactivate", "seqNum": 3}));
     assert!(s.slash.is_none());
+}
+
+#[test]
+fn 托盘斜杠开关即时生效并写盘() {
+    let p = crate::ime::temp_user_path("slash-menu");
+    let mut s = Session::open(Ime::with_user_path(engine(), p.clone()), "claude.exe");
+    s.handle(&json!({"method": "init", "seqNum": 1, "isWindows8Above": true}));
+    s.english = false;
+    let r = s.handle(&json!({"method": "onMenu", "seqNum": 5, "id": "windows-mode-icon"}));
+    let item = r["return"].as_array().unwrap().iter().find(|i| i["id"] == tray::CMD_SLASH).unwrap().clone();
+    assert_eq!(item["text"], "斜杠命令临时英文");
+    assert_eq!(item["checked"], true);
+    key(&mut s, "filterKeyDown", SLASH);
+    assert!(s.slash.is_some());
+    assert_eq!(menu_cmd(&mut s, tray::CMD_SLASH)["return"], true);
+    assert!(s.slash.is_none()); // 关闭时一并结束
+    key(&mut s, "filterKeyDown", SLASH);
+    assert!(s.slash.is_none());
+    assert_eq!(std::fs::read_to_string(p.with_file_name("fuzzy.txt")).unwrap(), "斜杠英文\n");
 }
