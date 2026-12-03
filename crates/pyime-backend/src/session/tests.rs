@@ -1458,8 +1458,30 @@ fn 单击shift结束临时英文而不切到英文() {
     let r = shift_click(&mut s);
     assert!(s.slash.is_none());
     assert!(!s.english);
-    assert_eq!(r["showMessage"]["message"], "中");
+    assert!(r["showMessage"].is_null(), "没切换,不弹中/英提示");
     assert_eq!(key(&mut s, "filterKeyDown", N)["return"], true);
+}
+
+#[test]
+fn 超时后单击shift也只结束不切换() {
+    let mut s = slash_session();
+    s.slash_idle = Duration::from_millis(30);
+    key(&mut s, "filterKeyDown", SLASH);
+    std::thread::sleep(Duration::from_millis(60));
+    let r = shift_click(&mut s);
+    assert!(s.slash.is_none());
+    assert!(!s.english);
+    assert!(r["showMessage"].is_null());
+    assert_eq!(key(&mut s, "filterKeyDown", N)["return"], true);
+}
+
+#[test]
+fn 小键盘斜杠不触发() {
+    let mut s = slash_session();
+    s.handle(&json!({"method": "filterKeyDown", "seqNum": 7, "keyCode": 111, "charCode": 47}));
+    assert!(s.slash.is_none());
+    s.handle(&json!({"method": "filterKeyDown", "seqNum": 7, "keyCode": SLASH, "charCode": 47}));
+    assert!(s.slash.is_some());
 }
 
 #[test]

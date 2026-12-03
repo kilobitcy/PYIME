@@ -234,11 +234,12 @@ impl Session {
                     }
                 } else if is_shift && std::mem::take(&mut self.toggle_on_up) {
                     if self.slash.is_some() {
+                        // 只结束临时英文,中英状态没变,不弹提示
                         self.end_slash("Shift");
                     } else {
                         self.toggle_english(&mut resp);
+                        resp["showMessage"] = json!({ "message": if self.english { "英" } else { "中" }, "duration": 1 });
                     }
-                    resp["showMessage"] = json!({ "message": if self.english { "英" } else { "中" }, "duration": 1 });
                     // 回 false:libIME2 的 OnKeyUp 在同步编辑会话里执行 onKeyUp 后才按返回值决定是否吃键,
                     // 上屏与提示照常生效,宿主仍收到 Shift↑(网页靠 keyup 记 Shift 状态,JetBrains 双击 Shift 依赖它);
                     // filterKeyUp 仍回 true,否则 TSF 不会调 OnKeyUp
@@ -288,7 +289,10 @@ impl Session {
     /// 按键到达时先收尾(超时、结束键)或刷新计时,再判断本键是否触发进入。结束键本身照常放行。
     fn slash_step(&mut self, req: &Value, key: i64) {
         if let Some(t) = self.slash {
-            if t.elapsed() >= self.slash_idle {
+            let stale = t.elapsed() >= self.slash_idle;
+            if stale && VK_SHIFT_KEYS.contains(&key) {
+                // 过期后的 Shift 按下不结束也不刷新:留给抬起时的单击 Shift 只结束、不切换(否则这一下会误切到英文)
+            } else if stale {
                 self.end_slash("超时");
             } else if let Some(why) = match key {
                 VK_SPACE => Some("空格"),
@@ -305,7 +309,7 @@ impl Session {
         }
         let down = |i: usize| req["keyStates"][i].as_u64().unwrap_or(0) & 0x80 != 0;
         if !self.english && !self.composing() && !down(17) && !down(18)
-            && self.ime.is_slash_app(&self.exe) && punct::typed_char(req) == Some('/')
+            && self.ime.is_slash_app(&self.exe) && key == 191 && punct::typed_char(req) == Some('/')
         {
             if self.slash.is_none() {
                 crate::log::line(&format!("斜杠临时英文开始:{}", self.exe));
