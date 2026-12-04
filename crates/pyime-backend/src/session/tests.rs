@@ -489,11 +489,29 @@ fn 数字后的句点逗号冒号用半角() {
 }
 
 #[test]
-fn 引号开闭交替() {
+fn 引号成对补全_再按同键跳过右引号() {
     let mut s = session();
-    assert_eq!(commit(&pk(&mut s, 222, true)), "\u{201C}");
-    assert_eq!(commit(&pk(&mut s, 222, true)), "\u{201D}");
-    assert_eq!(commit(&pk(&mut s, 222, false)), "\u{2018}");
+    assert_eq!(commit(&pk(&mut s, 222, true)), "\u{201C}\u{201D}"); // " → “”
+    assert_eq!(s.ime.take_pressed(), [37]);
+    assert_eq!(commit(&pk(&mut s, 222, true)), ""); // 再按跳过 ”
+    assert_eq!(s.ime.take_pressed(), [39]);
+    assert_eq!(commit(&pk(&mut s, 222, false)), "\u{2018}\u{2019}"); // ' → ‘’
+    assert_eq!(s.ime.take_pressed(), [37]);
+    assert_eq!(commit(&pk(&mut s, 222, false)), "");
+    assert_eq!(s.ime.take_pressed(), [39]);
+}
+
+#[test]
+fn 英文状态反引号成对半角_中文状态仍是间隔号() {
+    let mut s = session();
+    assert_eq!(commit(&pk(&mut s, 192, false)), "\u{00B7}");
+    s.english = true;
+    let r = pk(&mut s, 192, false);
+    assert_eq!(commit(&r), "``");
+    assert_eq!(s.ime.take_pressed(), [37]);
+    assert_eq!(commit(&pk(&mut s, 192, false)), ""); // 再按跳过右反引号
+    assert_eq!(s.ime.take_pressed(), [39]);
+    assert_eq!(pk(&mut s, 192, true)["return"], false); // ~ 放行
 }
 
 #[test]

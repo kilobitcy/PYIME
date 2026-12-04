@@ -8,8 +8,10 @@ pub enum Mapped {
     Fixed(char),
     /// 数字后半角、否则全角(`.` `,` `:`)。
     Number { half: char, full: char },
-    /// 弯引号:`true` 为双引号,开闭交替。
+    /// 弯引号成对补全:`true` 为双引号;光标前正好是自动补全的右引号时跳过,否则输出一对并回到中间。
     Quote(bool),
+    /// 英文状态下的反引号:行为同 `Quote`,输出半角 `` ` `` 一对。
+    Ticks,
     /// 成对左符号:输出一对并让光标回到中间;`close` 为右符号。
     Open { open: char, close: char },
     /// 成对右符号:光标前正好是自动补全的它时跳过,否则输出它。

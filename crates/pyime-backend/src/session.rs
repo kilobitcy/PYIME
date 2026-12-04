@@ -105,7 +105,6 @@ pub struct Session {
     /// 应用刚收到数字键,紧接着的 `.` `,` `:` 用半角。
     after_digit: bool,
     /// 双引号 / 单引号当前是否已开(下一次输出闭引号)。
-    quote_open: [bool; 2],
     /// 自动补全、光标前方尚未越过的右符号(栈)。
     closers: Vec<char>,
     /// 最近一次自己注入方向键的时刻。
@@ -133,7 +132,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(ime: Rc<Ime>) -> Session {
-        Session { ime, pending: String::new(), input: String::new(), cands: Vec::new(), typed_all: String::new(), context: String::new(), segments: 0, typo_seg: false, page: 0, cursor: 0, english: false, shift_pending: false, shift_combo_up: None, shift_misfire: false, shift_guard: SHIFT_GUARD, toggle_on_up: false, learned: Vec::new(), last: None, after_digit: false, quote_open: [false; 2], closers: Vec::new(), injected: None, inject_echo: INJECT_ECHO, back_counted: None, peak: None, deleting: false, caps: String::new(), caps_down: None, win8: false, exe: String::new(), slash: None, slash_idle: SLASH_IDLE }
+        Session { ime, pending: String::new(), input: String::new(), cands: Vec::new(), typed_all: String::new(), context: String::new(), segments: 0, typo_seg: false, page: 0, cursor: 0, english: false, shift_pending: false, shift_combo_up: None, shift_misfire: false, shift_guard: SHIFT_GUARD, toggle_on_up: false, learned: Vec::new(), last: None, after_digit: false, closers: Vec::new(), injected: None, inject_echo: INJECT_ECHO, back_counted: None, peak: None, deleting: false, caps: String::new(), caps_down: None, win8: false, exe: String::new(), slash: None, slash_idle: SLASH_IDLE }
     }
 
     /// 新连接的会话:宿主 `exe` 在 `chinese-apps.txt` 里则默认中文,否则默认英文。
@@ -610,8 +609,11 @@ impl Session {
     /// 中文状态下该键若是要转换的标点,返回其映射。组字时翻页用的 `[` `]` `-` `=` 不转换。
     fn punct_for(&self, req: &Value, key: i64) -> Option<Mapped> {
         let down = |i: usize| req["keyStates"][i].as_u64().unwrap_or(0) & 0x80 != 0;
-        if self.english || self.slash.is_some() || down(17) || down(18) || (65..=90).contains(&key) {
+        if self.slash.is_some() || down(17) || down(18) || (65..=90).contains(&key) {
             return None;
+        }
+        if self.english {
+            return (key == 192 && punct::typed_char(req) == Some('`')).then_some(Mapped::Ticks);
         }
         if self.composing() && matches!(key, VK_MINUS | VK_EQUALS | VK_LBRACKET | VK_RBRACKET) {
             return None;
@@ -652,11 +654,10 @@ impl Session {
             Mapped::Fixed(c) => out.push(c),
             Mapped::Number { half, full } => out.push(if was_digit && out.is_empty() { half } else { full }),
             Mapped::Quote(double) => {
-                let i = usize::from(!double);
                 let (open, close) = if double { ('\u{201C}', '\u{201D}') } else { ('\u{2018}', '\u{2019}') };
-                out.push(if self.quote_open[i] { close } else { open });
-                self.quote_open[i] = !self.quote_open[i];
+                moved = self.pair_or_skip(&mut out, open, close);
             }
+            Mapped::Ticks => moved = self.pair_or_skip(&mut out, '`', '`'),
             Mapped::Open { open, close } => {
                 out.push(open);
                 out.push(close);
@@ -679,6 +680,20 @@ impl Session {
             l.text = out.clone();
         }
         Some(out)
+    }
+
+    /// 左右符号由同一个键输出(引号、反引号):光标前是自动补全的右符号则跳过它,否则输出一对并回到中间。返回是否注入了方向键。
+    fn pair_or_skip(&mut self, out: &mut String, open: char, close: char) -> bool {
+        if self.closers.last() == Some(&close) {
+            self.closers.pop();
+            self.inject(VK_RIGHT);
+        } else {
+            out.push(open);
+            out.push(close);
+            self.closers.push(close);
+            self.inject(VK_LEFT);
+        }
+        true
     }
 
     fn on_key_down(&mut self, key: i64, mapped: Option<Mapped>, ctrl_down: bool, resp: &mut Value) {
