@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION=${1:?用法: scripts/package.sh <版本> [rime-ice 目录]}
 RIME=${2:-/tmp/rime-ice}
+scripts/fetch-gram.sh  # 语法模型随完整包分发;哈希不符即中止
 cargo test --workspace
 cargo build --release --target x86_64-pc-windows-gnu -p pyime-backend
 cp target/x86_64-pc-windows-gnu/release/pyime-server.exe installer/pyime-server.exe
@@ -26,10 +27,13 @@ done < <(find tsf -type f \( -iname '*LICENSE*' -o -iname 'COPYING*' -o -iname '
 [ "$n" -gt 0 ] || { echo "tsf/ 下没有许可证文件,中止" >&2; exit 1; }
 cp installer/nsis/StdUtils/LGPL.txt installer/licenses/StdUtils-LGPL-2.1.txt
 cp installer/nsis/StdUtils/LGPL_EXCEPTION.txt installer/licenses/StdUtils-LGPL-EXCEPTION.txt
+cp installer/CC-BY-4.0.txt installer/licenses/CC-BY-4.0.txt  # 语法模型 pyime.gram 的许可证
 D="$RIME/cn_dicts"
 cargo run --release -q -p pyime-engine --bin pyime-dict-build -- installer/pyime.dict \
   "$D/8105.dict.yaml" "$D/base.dict.yaml" "$D/ext.dict.yaml" "$D/others.dict.yaml"
 E="$RIME/en_dicts"
 cargo run --release -q -p pyime-engine --bin pyime-en-build -- installer/pyime.en \
   installer/en_it.txt "$E/en_ext.dict.yaml" "$E/en.dict.yaml"
+# 完整包含语法模型(首次安装);升级包不含,不动已装的 pyime.gram
+makensis -V2 -DVERSION="$VERSION" -DWITH_GRAM installer/pyime.nsi
 makensis -V2 -DVERSION="$VERSION" installer/pyime.nsi
