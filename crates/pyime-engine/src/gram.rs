@@ -12,8 +12,23 @@ const WEAK_PENALTY: f64 = 12.0;
 const MIN_COLLOCATION: usize = 3;
 
 pub struct Gram {
-    data: Vec<u8>,
+    data: Storage,
     units: usize,
+}
+
+/// 模型字节:整读进内存,或只读映射文件。用枚举而非 `dyn`,热路径无虚调用。
+enum Storage {
+    Owned(Vec<u8>),
+    Mapped(memmap2::Mmap),
+}
+
+impl Storage {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Storage::Owned(v) => v,
+            Storage::Mapped(m) => m,
+        }
+    }
 }
 
 /// octagram 的字符编码(见 gram_encoding.cc)。
@@ -75,18 +90,32 @@ pub fn decode(bytes: &[u8]) -> Option<String> {
 
 impl Gram {
     pub fn from_bytes(data: Vec<u8>) -> Result<Gram, String> {
-        if data.len() < ARRAY_START || !data.starts_with(HEADER) {
+        Self::checked(Storage::Owned(data))
+    }
+
+    /// 只读映射 `path`,校验同 `from_bytes`。
+    pub fn open(path: &std::path::Path) -> Result<Gram, String> {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        // SAFETY:前提是映射期间文件不被截断或改写。安装器先停服务端再覆盖 pyime.gram;
+        // 开发目录下手动替换文件须先停输入法。越界读另有 `units` 校验兜底。
+        let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| e.to_string())?;
+        Self::checked(Storage::Mapped(map))
+    }
+
+    fn checked(data: Storage) -> Result<Gram, String> {
+        let b = data.bytes();
+        if b.len() < ARRAY_START || !b.starts_with(HEADER) {
             return Err("不是 octagram 语法模型".into());
         }
-        let units = u32::from_le_bytes(data[0x24..0x28].try_into().unwrap()) as usize;
-        if ARRAY_START + units * 4 > data.len() {
+        let units = u32::from_le_bytes(b[0x24..0x28].try_into().unwrap()) as usize;
+        if ARRAY_START + units * 4 > b.len() {
             return Err("语法模型被截断".into());
         }
         Ok(Gram { data, units })
     }
 
     fn unit(&self, i: usize) -> Option<u32> {
-        (i < self.units).then(|| u32::from_le_bytes(self.data[ARRAY_START + i * 4..][..4].try_into().unwrap()))
+        (i < self.units).then(|| u32::from_le_bytes(self.data.bytes()[ARRAY_START + i * 4..][..4].try_into().unwrap()))
     }
 
     /// 沿键走到的节点;键不在 trie 里则为 None。
@@ -223,5 +252,41 @@ mod tests {
     #[test]
     fn 非模型文件报错() {
         assert!(Gram::from_bytes(b"garbage".to_vec()).is_err());
+    }
+
+    fn temp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("pyime-gram-{}-{name}", std::process::id()));
+        std::fs::write(&p, bytes).unwrap();
+        p
+    }
+
+    #[test]
+    fn 打开不存在的文件报错() {
+        assert!(Gram::open(std::path::Path::new("/nonexistent/pyime.gram")).is_err());
+    }
+
+    #[test]
+    fn 打开空文件报错() {
+        let p = temp("empty", b"");
+        assert!(Gram::open(&p).is_err());
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn 打开头部错误的文件报错() {
+        let p = temp("garbage", &[b'x'; 64]);
+        assert!(Gram::open(&p).is_err());
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn 打开单元数超出文件长度的报截断() {
+        // 合法头部,0x24 处单元数 100,但文件只有 0x2c 字节
+        let mut b = vec![0u8; ARRAY_START];
+        b[..HEADER.len()].copy_from_slice(HEADER);
+        b[0x24..0x28].copy_from_slice(&100u32.to_le_bytes());
+        let p = temp("truncated", &b);
+        assert_eq!(Gram::open(&p).err().as_deref(), Some("语法模型被截断"));
+        let _ = std::fs::remove_file(p);
     }
 }
