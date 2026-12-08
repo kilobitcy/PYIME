@@ -96,8 +96,9 @@ impl Gram {
     /// 只读映射 `path`,校验同 `from_bytes`。
     pub fn open(path: &std::path::Path) -> Result<Gram, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        // SAFETY:前提是映射期间文件不被截断或改写。安装器先停服务端再覆盖 pyime.gram;
-        // 开发目录下手动替换文件须先停输入法。越界读另有 `units` 校验兜底。
+        // SAFETY:前提是映射期间文件不被截断或改写(`units` 只在映射时校验一次,不是兜底)。
+        // 安装器先停服务端再放文件;Windows 禁止截断映射中的文件,但可原地改写(读到脏数据);
+        // Linux 开发机上截断会 SIGBUS。开发目录下手动替换文件须先停输入法。
         let map = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| e.to_string())?;
         Self::checked(Storage::Mapped(map))
     }

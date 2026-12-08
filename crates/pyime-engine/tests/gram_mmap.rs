@@ -1,6 +1,6 @@
 //! 真实 gram 的映射载入与整读载入逐项等价,并比较查询耗时(忽略式):
 //! PYIME_DICT=$PWD/installer/pyime.dict PYIME_GRAM=$PWD/installer/pyime.gram \
-//!   [CHIME_TSV=/tmp/chime-src/chime/benchmarks/dev_suite.tsv] \
+//!   [CHIME_TSV=/tmp/chime/benchmarks/dev_suite.tsv] \
 //!   cargo test -q -p pyime-engine --release --test gram_mmap -- --ignored --nocapture
 //! 查询集:regression.rs 的全部拼音(无上文)+ CHIME_TSV 中全拼用例(带上文)。
 use std::time::{Duration, Instant};

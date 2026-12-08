@@ -44,7 +44,7 @@ CHIME_TSV=/tmp/chime/benchmarks/dev_suite.tsv PYIME_DICT=$PWD/installer/pyime.di
 - 存储改为内部枚举 `Owned(Vec<u8>)` / `Mapped(memmap2::Mmap)`,`fn bytes(&self) -> &[u8]` 一次 match;不用 `dyn`,热路径无虚调用。查询逻辑不变。
 - 保留 `Gram::from_bytes(Vec<u8>)`;新增 `Gram::open(path)`:只读打开、`Mmap::map`、再走与 `from_bytes` 相同的头部与长度校验。
 - 新依赖 `memmap2`(用户已确认),加在 `pyime-engine`;须确认 `x86_64-pc-windows-gnu` 交叉编译通过且不引入 mingw 运行库。
-- unsafe 仅 `open` 内一处,注释写准前提:文件在映射期间不被截断或改写;安装器先停服务端再覆盖;开发目录下手动替换文件须先停输入法。越界访问另有 `units` 检查兜底。
+- unsafe 仅 `open` 内一处,注释写准前提:文件在映射期间不被截断或改写;安装器先停服务端再覆盖;开发目录下手动替换文件须先停输入法。`units` 只在映射时校验一次、不构成兜底:Windows 禁止截断映射中的文件但可原地改写(读到脏数据),Linux 上截断会 SIGBUS。
 
 ### 服务端 `ime.rs`
 - `load()` 改用 `Gram::open`;失败写日志后不用模型,行为同文件缺失。
