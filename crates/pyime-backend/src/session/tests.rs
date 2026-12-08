@@ -1313,7 +1313,7 @@ fn fuzzy含首键暂存行即关闭_托盘重写后保留() {
 
 #[test]
 fn fuzzy含语法模型行_托盘重写后保留() {
-    let p = crate::ime::temp_user_path("gram-off");
+    let p = crate::ime::temp_user_path("gram-off-tray");
     let f = p.with_file_name("fuzzy.txt");
     std::fs::write(&f, "首键暂存\n语法模型\n").unwrap();
     let mut s = Session::new(Ime::with_user_path(engine(), p.clone()));
