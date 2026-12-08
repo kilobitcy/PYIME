@@ -145,6 +145,55 @@ fn gram_path() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.parent()?.join("pyime.gram"))
 }
 
+/// 后台顺序读一遍模型文件,把页装进系统页缓存,使首批按键不在随机缺页上等磁盘
+///(前端 RPC 超时 2 s)。只读;出错只写日志,不影响查询。
+fn prewarm(path: PathBuf) {
+    let spawned = std::thread::Builder::new().name("gram-prewarm".into()).spawn(move || {
+        let t = std::time::Instant::now();
+        match read_through(&path) {
+            Ok(n) => log::line(&format!("语法模型预热 {n} 字节,耗时 {:?}", t.elapsed())),
+            Err(e) => log::line(&format!("语法模型预热失败: {e}")),
+        }
+    });
+    if let Err(e) = spawned {
+        log::line(&format!("语法模型预热线程启动失败: {e}"));
+    }
+}
+
+/// 以 1 MB 缓冲顺序读完文件,返回字节数。
+fn read_through(path: &Path) -> std::io::Result<u64> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let mut n = 0u64;
+    loop {
+        match f.read(&mut buf)? {
+            0 => return Ok(n),
+            k => n += k as u64,
+        }
+    }
+}
+
+/// 载入语法模型(内存映射):`config`(`fuzzy.txt` 内容)含 `语法模型` 行、文件缺失或无效时不用模型。
+/// 成功后后台预热。
+fn load_gram(path: Option<PathBuf>, config: Option<&str>) -> Option<Gram> {
+    if config.is_some_and(|t| line_in(t, GRAM_OFF)) {
+        log::line("fuzzy.txt 含“语法模型”行,不载入语法模型");
+        return None;
+    }
+    let p = path.filter(|p| p.exists())?;
+    match Gram::open(&p) {
+        Ok(g) => {
+            prewarm(p);
+            Some(g)
+        }
+        Err(e) => {
+            log::line(&format!("语法模型 {p:?} 无效: {e}"));
+            None
+        }
+    }
+}
+
 fn user_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("PYIME").join("user.txt"))
 }
@@ -270,6 +319,9 @@ fn toggle_app(list: &RefCell<AppList>, path: Option<&Path>, writable: bool, exe:
 /// `fuzzy.txt` 中表示关闭首键暂存补发的一行。属于前端功能,引擎不认识,由后端自己读写。
 const STASH_OFF: &str = "首键暂存";
 
+/// `fuzzy.txt` 中表示不载入语法模型的一行,改后重启输入法生效。由后端读写,引擎不认识。
+const GRAM_OFF: &str = "语法模型";
+
 fn line_in(text: &str, line: &str) -> bool {
     text.trim_start_matches('\u{feff}').lines().any(|l| l.trim() == line)
 }
@@ -385,18 +437,16 @@ impl Ime {
     pub fn load() -> Rc<Ime> {
         let t = std::time::Instant::now();
         let mut engine = Engine::new(load_dict(), FuzzyConfig::default());
-        if let Some(p) = gram_path().filter(|p| p.exists()) {
-            match std::fs::read(&p).map_err(|e| e.to_string()).and_then(Gram::from_bytes) {
-                Ok(g) => engine.set_gram(g),
-                Err(e) => log::line(&format!("语法模型 {p:?} 无效: {e}")),
-            }
+        let user_path = user_path();
+        let config = fuzzy_path(user_path.as_deref()).and_then(|p| read_optional(&p));
+        if let Some(g) = load_gram(gram_path(), config.as_deref()) {
+            engine.set_gram(g);
         }
         let en_learned_path = local_file("en_learned.txt");
         engine.set_english(load_english(en_learned_path.as_ref()));
         if let Some(t) = symbols_path().and_then(|p| read_optional(&p)) {
             engine.set_symbols(Symbols::parse(&t));
         }
-        let user_path = user_path();
         read_fuzzy(&mut engine, user_path.as_deref());
         let user_stamp = user_path.as_deref().and_then(|p| Self::read_user(&mut engine, p));
         log::line(&format!("引擎就绪,耗时 {:?}", t.elapsed()));
@@ -521,10 +571,13 @@ impl Ime {
     fn write_config(&self) {
         let mut text = self.fuzzy().export_off();
         let Some(path) = fuzzy_path(self.user_path.as_deref()) else { return };
-        // 托盘重写时保留用户手加的首键暂存开关
-        if read_optional(&path).is_some_and(|t| stash_off_in(&t)) {
-            text.push_str(STASH_OFF);
-            text.push('\n');
+        // 托盘重写时保留用户手加的首键暂存、语法模型开关
+        let old = read_optional(&path);
+        for line in [STASH_OFF, GRAM_OFF] {
+            if old.as_deref().is_some_and(|t| line_in(t, line)) {
+                text.push_str(line);
+                text.push('\n');
+            }
         }
         if self.page_size() != PAGE_SIZE_DEFAULT {
             text.push_str(&format!("{PAGE_SIZE_KEY}{}\n", self.page_size()));
