@@ -93,5 +93,41 @@ Windows 实机(写入 `test-kit/tsf.txt` 新一节):
 - 精简版 gram;gram 权重与阈值调参(留给第 6 项)。
 - 简拼、双拼(`chime_bench` 对应类别只报告)。
 
+## 实测(2026-12-08)
+数据均来自本机运行输出,Windows 实机项见末条。
+
+### chime_bench(1186 例,dev_suite.tsv @ 9972eed;首位 / 前 3 / 未召回)
+| 类别 | 用例 | 不带 gram | 带 gram |
+|---|---|---|---|
+| code_switching | 75 | 0 / 0 / 75 | 0 / 0 / 75 |
+| context_homophones | 110 | 69 / 107 / 0 | 92 / 109 / 0 |
+| copula_classifier | 100 | 60 / 78 / 22 | 77 / 88 / 10 |
+| daily_spoken | 120 | 82 / 94 / 26 | 94 / 107 / 12 |
+| dangling_trap_adversarial | 80 | 55 / 64 / 16 | 58 / 70 / 8 |
+| de_di_de_zai | 100 | 58 / 81 / 19 | 66 / 83 / 16 |
+| fuzzy_pinyin | 74 | 63 / 69 / 0 | 62 / 70 / 0 |
+| hiatus_segmentation | 81 | 76 / 77 / 3 | 76 / 80 / 0 |
+| idioms_proverbs_poetry | 90 | 87 / 88 / 2 | 89 / 89 / 1 |
+| motor_typos | 75 | 43 / 56 / 14 | 35 / 51 / 20 |
+| polyphones_heteronyms | 90 | 63 / 81 / 9 | 66 / 74 / 14 |
+| skeleton_abbr | 11 | 0 / 0 / 11 | 0 / 0 / 11 |
+| tech_prose_writing | 90 | 49 / 57 / 32 | 58 / 68 / 20 |
+| verbal_complements | 90 | 58 / 75 / 15 | 70 / 80 / 10 |
+| 合计 | 1186 | 763 / 927 / 244 | 843 / 969 / 197 |
+
+带 gram 相对不带:救回首位 162,跌出首位 82,其余变化 68。跌出的 82 例分布在 de_di_de_zai 15、polyphones_heteronyms 11、tech_prose_writing 10、daily_spoken 10、motor_typos 9、verbal_complements 8、dangling_trap_adversarial 8、copula_classifier 7、fuzzy_pinyin 3、context_homophones 1;其中 42 例是第 1 掉到第 2,26 例变为未召回,其余掉到第 3–7。
+
+### 回归(68 例)
+不带 gram 通过 58/68;带 gram 通过 66/68。逐例比对:救回首位 7(请确认、请思考、流程中、我不干预、口语差、从项目、能减少),跌出首位 2(过程中、我希望,均 1→2),其余变化 6。仍未过:分钟(第 2)、今天星期几(第 7)。
+
+### gram_mmap
+查询 1264 条,bonus 比对 40595 对,整读与映射结果一致;整读 14.38 s,映射 14.13 s。
+
+### 安装包体积(0.1.27-gramtest)
+完整包 352,200,190 字节;升级包 13,847,615 字节。
+
+### 待实机
+Windows 实机项(私有字节、冷启动每键耗时、安装行为)待 `test-kit/tsf.txt` 第十四节。
+
 ## 后续(已与用户确认的顺序)
 1. Chime 评测集接入(本文) 2. 完整 gram 随包(本文) 3. 错键代价按键距分级、重复字母、共用 n、按分排位 4. 负反馈学习 5. 按程序词亲和 6. 融合权重离线拟合 7. Chime 神经模型 Windows CPU 可行性验证。各项单独出设计。
