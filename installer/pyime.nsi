@@ -131,11 +131,14 @@ Section "安装"
   SetOutPath "$INSTDIR\icons"
   File "icons\chi_full_capsoff.ico"
   File "icons\eng_full_capsoff.ico"
+; pyime.gram 被服务端内存映射;其他用户会话的实例只靠 taskkill 异步结束,可能仍占用,故同 exe 改名替换
 !ifdef WITH_GRAM
-  File "pyime.gram"
+  !insertmacro SwapFile "$INSTDIR" "pyime.gram" "pyime.gram"
 !else
   ; 升级包:安装程序旁边有 pyime.gram 就复制(离线补装);否则保留已装的,缺失时提示
   ${If} ${FileExists} "$EXEDIR\pyime.gram"
+    Delete "$INSTDIR\pyime.gram.old-*"
+    !insertmacro RetireFile "$INSTDIR\pyime.gram"
     CopyFiles /SILENT "$EXEDIR\pyime.gram" "$INSTDIR\pyime.gram"
   ${EndIf}
   ${IfNot} ${FileExists} "$INSTDIR\pyime.gram"
@@ -200,7 +203,8 @@ Section "Uninstall"
   Delete "$INSTDIR\pyime.dict"
   Delete "$INSTDIR\pyime.en"
   Delete "$INSTDIR\symbols.txt"
-  Delete "$INSTDIR\pyime.gram"
+  Delete "$INSTDIR\pyime.gram.old-*"
+  !insertmacro RetireFile "$INSTDIR\pyime.gram"
   Delete "$INSTDIR\NOTICE.md"
   RMDir /r "$INSTDIR\icons"
   RMDir /r "$INSTDIR\licenses"

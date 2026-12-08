@@ -9,7 +9,7 @@ Windows 11 拼音输入法。目标:界面与功能像微信输入法一样简�
 - Windows 前端:自带 TSF 前端 `PYIME.dll`(x64/x86,C++,收编自 PIME 1.3.0-stable 的 libIME2 + PIMETextService,源码在 `tsf/`),经命名管道 `\\.\pipe\<用户名>\PYIME` 直连 Rust 服务进程 `pyime-server.exe`;一条消息一个 JSON,字段沿用 PIME 协议。TSF 层长期保持 C++(设计 `docs/superpowers/specs/2026-10-23-tsf-frontend-design.md`)。
 - 词库:开源词库 + 词频起步;第二阶段训练 bigram 重排。完全离线。
 - 构建/发布:GitHub Actions 因账单锁定不可用(`release.yml` 保留待解锁);现走本机交叉编译(mingw-w64,目标 `x86_64-pc-windows-gnu`)+ `makensis` 出安装包,`gh release create` 手动发布。
-- 安装形态:独立安装包 `PYIME-<版本>-setup.exe`(完整包,含语法模型;另有升级包 `PYIME-<版本>-upgrade-setup.exe`,不含、不动已装的 `pyime.gram`),不需要官方 PIME;装到 `C:\Program Files\PYIME`,`regsvr32` 注册 `x64\`、`x86\PYIME.dll`,HKLM Run `PYIME` = `pyime-server.exe --supervise`,以非提权身份启动(NSIS 插件 StdUtils `ExecShellAsUser`,在 `installer/nsis/StdUtils/`)。占用中的 DLL/exe 靠改名替换,无需重启。检测到旧版 PIME 附加包时先静默运行其卸载程序(还原 PIME 原版 DLL)。只支持 x64 Windows(32 位、ARM64 拒装)。安全:忽略 `/D=`、固定装到 Program Files;旧附加包不在 Program Files 下时不自动执行其卸载程序;降权启动退回提权(StdUtils 返回 fallback)时停掉服务端并提示注销重登。
+- 安装形态:独立安装包 `PYIME-<版本>-setup.exe`(完整包,含语法模型;另有升级包 `PYIME-<版本>-upgrade-setup.exe`,不含、不动已装的 `pyime.gram`),不需要官方 PIME;装到 `C:\Program Files\PYIME`,`regsvr32` 注册 `x64\`、`x86\PYIME.dll`,HKLM Run `PYIME` = `pyime-server.exe --supervise`,以非提权身份启动(NSIS 插件 StdUtils `ExecShellAsUser`,在 `installer/nsis/StdUtils/`)。占用中的 DLL/exe 与被映射的 pyime.gram 靠改名替换,无需重启。检测到旧版 PIME 附加包时先静默运行其卸载程序(还原 PIME 原版 DLL)。只支持 x64 Windows(32 位、ARM64 拒装)。安全:忽略 `/D=`、固定装到 Program Files;旧附加包不在 Program Files 下时不自动执行其卸载程序;降权启动退回提权(StdUtils 返回 fallback)时停掉服务端并提示注销重登。
 - TSF 前端构建:`scripts/build-tsf.sh` 用 mingw 交叉编译 `tsf/` 到 `target/tsf/{x64,x86}/PYIME.dll`;`tsf/tsf_compat.h` 补 mingw 缺的 TSF 接口(取自 windows-rs)。实机验证清单与开发脚本在 `test-kit/`(`tsf.txt`、`tsf-dev.bat`)。
 
 ## Project Layout

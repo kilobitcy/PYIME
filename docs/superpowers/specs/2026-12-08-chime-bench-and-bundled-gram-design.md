@@ -52,7 +52,7 @@ CHIME_TSV=/tmp/chime/benchmarks/dev_suite.tsv PYIME_DICT=$PWD/installer/pyime.di
 - 关闭开关:`fuzzy.txt` 含一行 `语法模型` 表示不载入 gram(沿用该文件"每行一个关闭项"的约定,改后重启输入法生效);不加托盘菜单。
 
 ### 安装器 `installer/pyime.nsi`
-- `StopServer` 在放文件前已停掉服务端,gram 与 `pyime.dict` 一样用普通 `File`,无需改名替换,卸载段已有 `Delete "$INSTDIR\pyime.gram"`,不变。
+- `StopServer` 在放文件前已停掉服务端;但其他用户会话里的实例只靠 `taskkill /F` 异步结束,可能仍映射着 gram,故 gram 与 exe/DLL 一样改名替换(`SwapFile`;升级包离线补装与卸载段用 `RetireFile`,先清 `.old-*`)。(2026-12-08 终审后修订;原写"用普通 `File`、无需改名",且原 `File` 位于 `SetOutPath "$INSTDIR\icons"` 之后,会把 gram 装进 `icons\`。)
 - 当前未设 `SetCompressor`,用默认 zlib;gram 几乎不可压缩,安装包约增 360–380MB,低于 NSIS 2GB 与 GitHub Release 单文件上限。不改压缩方式。
 - 打包形态(用户已确认):每版出两个包,`pyime.nsi` 以 `!ifdef WITH_GRAM` 区分。
   - 完整包 `PYIME-<版本>-setup.exe`(`-DWITH_GRAM`):含 gram,首次安装用。
