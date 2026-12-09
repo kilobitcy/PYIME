@@ -617,11 +617,12 @@ fn place_english(en: &English, input: &str, cover: Cover, out: &mut Vec<Candidat
     let (exact, more) = en.lookup(input);
     match cover {
         Cover::None => {
-            // 选过的英文(用户短语)留在最前;补全档位 0 在前,其余档位不分档按词长排。
+            // 选过的英文(用户短语)留在最前;补全档位 0 在前,其余档位不分档按词长排;
+            // 系列成员(Windows 11…)紧跟其头词。
             let mut more = more;
             more.sort_by_key(|h| (h.tier != TIER_CUSTOM, h.word.len()));
             let at = out.iter().take_while(|c| c.text.is_ascii()).count();
-            insert_english(out, at, input, exact.iter().chain(&more), usize::MAX);
+            insert_english(out, at, input, en.follow_series(exact.iter().chain(&more).collect()).into_iter(), usize::MAX);
         }
         Cover::Partial => {
             // 档位 0 的完全匹配排前部;其他档位的完全匹配与档位 0 补全一起放第 3 位起。
@@ -1161,6 +1162,15 @@ mod tests {
         let c = e.candidates("playw");
         assert_eq!(c.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vec!["Playwright", "playwright", "playwrights", "playwriting"]);
         assert!(c.iter().all(|c| c.source == Source::English && c.consumed == 5 && c.cuts.is_empty()));
+    }
+
+    #[test]
+    fn 拼音不通时系列前2条紧跟头词_其余照旧按长度() {
+        let en = [("windows", "Windows", 0), ("windows", "Windows 7", 1), ("windows", "Windows 10", 1), ("windows", "Windows 11", 1), ("windmill", "windmill", 2), ("window", "window", 2)];
+        let mut e = with_english(&[("pa", "怕", 100)], &en);
+        let en = English::new(en.iter().map(|&(k, w, t)| (k.to_string(), w.to_string(), t)).collect());
+        e.set_english(en.with_series(vec![("Windows".to_string(), vec!["Windows 11".to_string(), "Windows 10".to_string()])]));
+        assert_eq!(texts(&e, "wind"), ["Windows", "Windows 11", "Windows 10", "window", "windmill", "Windows 7"]);
     }
 
     #[test]

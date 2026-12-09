@@ -14,7 +14,9 @@ fn 观察候选() {
     }
     // PYIME_EN 指定英文词表 pyime.en 时一并观察英文候选
     if let Ok(p) = std::env::var("PYIME_EN") {
-        engine.set_english(pyime_engine::english::English::new(pyime_engine::english::parse_compiled(&std::fs::read_to_string(p).unwrap())));
+        use pyime_engine::english::{compiled_series, parse_compiled, English};
+        let t = std::fs::read_to_string(p).unwrap();
+        engine.set_english(English::new(parse_compiled(&t)).with_series(compiled_series(&t)));
     }
     // PYIME_USER 指定 user.txt 时带用户学习数据观察
     if let Ok(u) = std::env::var("PYIME_USER") {

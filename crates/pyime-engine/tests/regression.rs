@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use pyime_engine::dict::Dict;
-use pyime_engine::english::{parse_compiled, English};
+use pyime_engine::english::{compiled_series, parse_compiled, English};
 use pyime_engine::engine::{Candidate, Engine, Source};
 use pyime_engine::fuzzy::FuzzyConfig;
 
@@ -118,7 +118,8 @@ fn 回归用例() {
     }
     let mut cases: Vec<(&str, &str, usize)> = CASES.to_vec();
     if let Ok(p) = std::env::var("PYIME_EN") {
-        engine.set_english(English::new(parse_compiled(&std::fs::read_to_string(p).unwrap())));
+        let t = std::fs::read_to_string(p).unwrap();
+        engine.set_english(English::new(parse_compiled(&t)).with_series(compiled_series(&t)));
         cases.extend_from_slice(EN_CASES);
     }
     let mut bad = Vec::new();

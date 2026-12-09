@@ -1,7 +1,7 @@
 //! 回放 `input-log.jsonl`:按日志顺序重放每次选词,统计选中项在候选里的名次,并边放边学习。
 //! 用法:pyime-replay <pyime.dict> <input-log.jsonl> [--gram <pyime.gram>] [--en <pyime.en>] [--fuzzy-penalty <x>] [--episodes-out <修改过程.tsv>] [--ranks-out <逐条名次.tsv>] [-v]
 use pyime_engine::dict::Dict;
-use pyime_engine::english::{parse_compiled, English};
+use pyime_engine::english::{compiled_series, parse_compiled, English};
 use pyime_engine::engine::{Engine, Lesson};
 use pyime_engine::fuzzy::FuzzyConfig;
 use pyime_engine::gram::Gram;
@@ -34,7 +34,7 @@ fn main() -> Result<(), String> {
     }
     if let Some(p) = en {
         let text = String::from_utf8(read(&p)?).map_err(|e| e.to_string())?;
-        engine.set_english(English::new(parse_compiled(&text)));
+        engine.set_english(English::new(parse_compiled(&text)).with_series(compiled_series(&text)));
     }
     let text = String::from_utf8(read(log)?).map_err(|e| e.to_string())?;
     let (mut total, mut hit1, mut hit3, mut hit5, mut missing) = (0usize, 0usize, 0usize, 0usize, 0usize);

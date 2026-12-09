@@ -2,7 +2,7 @@
 use crate::apps::{AppList, DEFAULTS, SLASH_DEFAULTS};
 use crate::log;
 use pyime_engine::dict::{Dict, DictBuilder};
-use pyime_engine::english::{parse_compiled, parse_list, English, TIER_CUSTOM};
+use pyime_engine::english::{compiled_series, parse_compiled, parse_list, English, TIER_CUSTOM};
 use pyime_engine::engine::{Candidate, Engine, Lesson};
 use pyime_engine::fuzzy::FuzzyConfig;
 use pyime_engine::gram::Gram;
@@ -306,18 +306,18 @@ fn normalize_user(text: &str) -> String {
 
 /// 英文词表:安装目录 `pyime.en` + 用户 `en.txt`(档位 0),再读回车学习计数;缺失的来源跳过。
 fn load_english(learned: Option<&PathBuf>) -> English {
-    let mut items = match en_path().map(|p| (std::fs::read_to_string(&p), p)) {
-        Some((Ok(t), _)) => parse_compiled(&t),
+    let (mut items, series) = match en_path().map(|p| (std::fs::read_to_string(&p), p)) {
+        Some((Ok(t), _)) => (parse_compiled(&t), compiled_series(&t)),
         Some((Err(e), p)) => {
             log::line(&format!("读取英文词表 {p:?} 失败: {e}"));
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
     if let Some(t) = local_file("en.txt").and_then(|p| read_optional(&p)) {
         items.extend(parse_list(&t).into_iter().map(|(k, w)| (k, w, TIER_CUSTOM)));
     }
-    let mut en = English::new(items);
+    let mut en = English::new(items).with_series(series);
     if let Some(t) = learned.and_then(|p| read_optional(p)) {
         en.import_raw(&t);
     }

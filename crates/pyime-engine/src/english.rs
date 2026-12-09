@@ -13,6 +13,12 @@ pub const MIN_COMPLETE: usize = 4;
 /// 回车原样上屏满这么多次,才把该串当英文词。
 pub const RAW_LEARN_MIN: u32 = 2;
 const MAX_COUNT: u32 = 1000;
+/// rime-ice 用权重 999 标出系列头词(Windows、iPhone…),同键其余带权重的是系列成员。
+const SERIES_HEAD: u32 = 999;
+/// 每个系列紧跟头词的成员数(按权重降序,即最新的几个)。
+pub const SERIES_TOP: usize = 2;
+/// `pyime.en` 中系列行的首列;不是合法键,旧版解析会跳过。
+const SERIES_MARK: &str = "~";
 
 struct Entry {
     key: String,
@@ -35,6 +41,8 @@ pub struct English {
     entries: Vec<Entry>,
     /// 回车原样上屏的串 → 次数。
     raw: HashMap<String, u32>,
+    /// 系列:(头词, 紧跟其后的成员)。
+    series: Vec<(String, Vec<String>)>,
 }
 
 fn valid_key(k: &str) -> bool {
@@ -51,6 +59,45 @@ pub fn parse_rime(text: &str) -> Vec<(String, String)> {
             let mut c = l.trim_end_matches('\r').split('\t');
             let (w, k) = (c.next()?, c.next()?.to_ascii_lowercase());
             (!w.is_empty() && valid_key(&k)).then(|| (k, w.to_string()))
+        })
+        .collect()
+}
+
+/// rime-ice 英文词库里的系列:同键中有权重 999 的词为头,其余带权重的按权重降序取前 `SERIES_TOP` 个。
+/// 例:Windows(999)→ [Windows 11(11), Windows 10(10)]。没有头词的(hell 2 / he'll 1)不算。
+pub fn parse_series(text: &str) -> Vec<(String, Vec<String>)> {
+    let body = text.split_once("\n...\n").map_or(text, |(_, rest)| rest);
+    let mut groups: Vec<(String, Vec<(u32, String)>)> = Vec::new();
+    for l in body.lines().filter(|l| !l.starts_with('#')) {
+        let mut c = l.trim_end_matches('\r').split('\t');
+        let (Some(w), Some(k), Some(Ok(n))) = (c.next(), c.next(), c.next().map(|n| n.trim().parse::<u32>())) else { continue };
+        let k = k.to_ascii_lowercase();
+        match groups.iter_mut().find(|g| g.0 == k) {
+            Some(g) => g.1.push((n, w.to_string())),
+            None => groups.push((k, vec![(n, w.to_string())])),
+        }
+    }
+    groups
+        .into_iter()
+        .filter_map(|(_, mut v)| {
+            let head = v.iter().find(|h| h.0 == SERIES_HEAD)?.1.clone();
+            v.retain(|h| h.0 != SERIES_HEAD);
+            v.sort_by_key(|h| std::cmp::Reverse(h.0));
+            let members: Vec<String> = v.into_iter().map(|h| h.1).take(SERIES_TOP).collect();
+            (!members.is_empty()).then_some((head, members))
+        })
+        .collect()
+}
+
+/// 读出 `pyime.en` 里的系列行:`~⇥头词⇥成员…`。
+pub fn compiled_series(text: &str) -> Vec<(String, Vec<String>)> {
+    text.lines()
+        .filter_map(|l| {
+            let mut c = l.split('\t');
+            (c.next()? == SERIES_MARK).then_some(())?;
+            let head = c.next()?.to_string();
+            let members: Vec<String> = c.filter(|m| !m.is_empty()).map(str::to_string).collect();
+            (!head.is_empty() && !members.is_empty()).then_some((head, members))
         })
         .collect()
 }
@@ -97,7 +144,34 @@ impl English {
         let mut entries: Vec<Entry> = items.into_iter().enumerate().map(|(seq, (key, word, tier))| Entry { key, word, tier, seq }).collect();
         entries.sort_by(|a, b| (&a.key, &a.word, a.tier, a.seq).cmp(&(&b.key, &b.word, b.tier, b.seq)));
         entries.dedup_by(|cur, kept| cur.key == kept.key && cur.word == kept.word);
-        English { entries, raw: HashMap::new() }
+        English { entries, raw: HashMap::new(), series: Vec::new() }
+    }
+
+    /// 设定系列(见 `parse_series`)。
+    pub fn with_series(mut self, series: Vec<(String, Vec<String>)>) -> English {
+        self.series = series;
+        self
+    }
+
+    /// 把系列成员挪到紧跟其头词之后(按系列内次序);头词不在 `hits` 里的成员不动。
+    pub fn follow_series<'h, 'a>(&self, hits: Vec<&'h Hit<'a>>) -> Vec<&'h Hit<'a>> {
+        let mut moved: HashSet<&str> = HashSet::new();
+        for h in &hits {
+            if let Some((_, m)) = self.series.iter().find(|s| s.0 == h.word) {
+                moved.extend(m.iter().map(String::as_str).filter(|m| hits.iter().any(|x| x.word == *m)));
+            }
+        }
+        let mut out = Vec::with_capacity(hits.len());
+        for &h in &hits {
+            if moved.contains(h.word) {
+                continue;
+            }
+            out.push(h);
+            if let Some((_, m)) = self.series.iter().find(|s| s.0 == h.word) {
+                out.extend(m.iter().filter_map(|m| hits.iter().find(|x| x.word == *m).copied()));
+            }
+        }
+        out
     }
 
     pub fn len(&self) -> usize {
@@ -108,11 +182,15 @@ impl English {
         self.entries.is_empty()
     }
 
-    /// 写成 `pyime.en`:每行 `键⇥词⇥档位`,按载入先后。
+    /// 写成 `pyime.en`:每行 `键⇥词⇥档位`,按载入先后;其后是系列行 `~⇥头词⇥成员…`。
     pub fn export(&self) -> String {
         let mut v: Vec<&Entry> = self.entries.iter().collect();
         v.sort_by_key(|e| e.seq);
-        v.iter().map(|e| format!("{}\t{}\t{}\n", e.key, e.word, e.tier)).collect()
+        let mut out: String = v.iter().map(|e| format!("{}\t{}\t{}\n", e.key, e.word, e.tier)).collect();
+        for (head, members) in &self.series {
+            out.push_str(&format!("{SERIES_MARK}\t{head}\t{}\n", members.join("\t")));
+        }
+        out
     }
 
     /// `input` 的英文候选:(完全匹配, 补全);补全只在 `input` ≥ `MIN_COMPLETE` 字母时给出。
@@ -279,6 +357,29 @@ mod tests {
         let mut e = English::new(vec![("lay".into(), "lay".into(), TIER_BASE)]);
         e.import_raw("lay\t2\nplay\t2\n");
         assert_eq!(e.export_raw(), "lay\t2\nplay\t2");
+    }
+
+    #[test]
+    fn 系列_取权重999为头_其余带权重的按权重降序取前2() {
+        let rime = "---\nname: en_ext\n...\nWindows\tWindows\t999\nWindows 95\tWindows\t1\nWindows 10\tWindows\t10\nWindows 11\tWindows\t11\nWindows 11\tWindows11\nhell\thell\t2\nhe'll\thell\t1\n";
+        assert_eq!(parse_series(rime), vec![("Windows".to_string(), vec!["Windows 11".to_string(), "Windows 10".to_string()])]);
+    }
+
+    #[test]
+    fn 系列写入编译格式可读回_旧版解析跳过系列行() {
+        let series = vec![("Windows".to_string(), vec!["Windows 11".to_string(), "Windows 10".to_string()])];
+        let e = English::new(vec![("windows".into(), "Windows".into(), TIER_CUSTOM)]).with_series(series.clone());
+        let text = e.export();
+        assert_eq!(compiled_series(&text), series);
+        assert_eq!(parse_compiled(&text).len(), 1);
+    }
+
+    #[test]
+    fn 系列成员紧跟头词() {
+        let e = English::new(vec![]).with_series(vec![("Windows".to_string(), vec!["Windows 11".to_string(), "Windows 10".to_string()])]);
+        let h = |w: &'static str| Hit { word: w, tier: TIER_EXT };
+        let v = [h("Windows 7"), h("Windows"), h("winds"), h("Windows 10"), h("Windows 11")];
+        assert_eq!(words(&e.follow_series(v.iter().collect()).into_iter().copied().collect::<Vec<_>>()), vec!["Windows 7", "Windows", "Windows 11", "Windows 10", "winds"]);
     }
 
     #[test]
