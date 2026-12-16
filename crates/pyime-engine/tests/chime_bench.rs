@@ -4,6 +4,10 @@
 //!   cargo test -q -p pyime-engine --release --test chime_bench -- --ignored --nocapture
 //! `PYIME_RANKS_OUT=文件` 存逐例名次,`PYIME_RANKS_BASE=文件` 与之比对;键为 (类别, 上文, 拼音, 期望)。
 //! 只作诊断与前后对照,不按个别用例给词库、符号表打补丁。
+//! `PYIME_CANDS_OUT=文件` 导出每例吃满输入的 N-best 候选长表(语言模型重排原型用);
+//! 再设 `PYIME_CANDS_PREFIXES=1` 时改为导出每例拼音的各个前缀(cat=prefix,测每键延迟用)。
+mod common;
+
 use std::collections::BTreeMap;
 
 use pyime_engine::dict::Dict;
@@ -46,6 +50,22 @@ fn 解析只取全拼并拆备选() {
     assert_eq!((v[1].cat.as_str(), v[1].ctx.as_str(), v[1].keys.as_str()), ("c", "我们", "zou"));
 }
 
+#[test]
+fn 导出行格式() {
+    use pyime_engine::engine::{Candidate, Scored, Source};
+    let c = |t: &str, s: Source| Candidate { text: t.into(), consumed: 4, fuzzy: 0, pairs: 0, cuts: vec![], parts: vec![], source: s, fixed: None };
+    let v = [
+        Scored { cand: c("一个", Source::Whole), score: -3.5, plain: -3.5 },
+        Scored { cand: c("以各", Source::Sentence), score: -9.25, plain: -10.0 },
+    ];
+    assert_eq!(
+        common::cands_lines("7", "c", "上文", "yige", "一个", "一个", &v),
+        "7\tc\t上文\tyige\t一个\t一个\t一个\tWhole\t-3.5000\t-3.5000\n7\tc\t上文\tyige\t一个\t一个\t以各\tSentence\t-9.2500\t-10.0000\n"
+    );
+    // N-best 为空也留一行,保证每例都在导出里
+    assert_eq!(common::cands_lines("8", "c", "", "x", "某", "", &[]), "8\tc\t\tx\t某\t\t\t\t\t\n");
+}
+
 /// 逐条列出未进首位用例的类别。
 const DETAIL: &[&str] = &["fuzzy_pinyin", "motor_typos", "hiatus_segmentation"];
 
@@ -63,7 +83,10 @@ fn chime评测集() {
     let mut stats: BTreeMap<&str, (usize, usize, usize, usize)> = BTreeMap::new();
     let mut detail = Vec::new();
     let mut ranks = String::new();
-    for c in &cases {
+    let cands_out = std::env::var("PYIME_CANDS_OUT").ok();
+    let prefixes = std::env::var("PYIME_CANDS_PREFIXES").is_ok();
+    let mut dump = String::from(common::CANDS_HEADER);
+    for (id, c) in cases.iter().enumerate() {
         let cands = engine.candidates_after(&c.keys, &c.ctx);
         // 名次从 1 起,取备选中最靠前者;None 为未召回(不在返回的至多 60 个候选里)
         let rank = cands.iter().position(|x| c.want.contains(&x.text)).map(|i| i + 1);
@@ -77,6 +100,18 @@ fn chime评测集() {
             detail.push(format!("  [{}] {} 上文「{}」→ {}: 名次 {rank:?},首位 {top}", c.cat, c.keys, c.ctx, c.want.join("|")));
         }
         ranks += &format!("{}\t{}\t{}\t{}\t{}\n", c.cat, c.ctx, c.keys, c.want.join("|"), rank.unwrap_or(0));
+        if cands_out.is_some() {
+            if prefixes {
+                for end in c.keys.char_indices().map(|(i, ch)| i + ch.len_utf8()) {
+                    let keys = &c.keys[..end];
+                    let top = engine.candidates_after(keys, &c.ctx).first().map_or(String::new(), |x| x.text.clone());
+                    dump += &common::cands_lines(&format!("{id}.{end}"), "prefix", &c.ctx, keys, &c.want.join("|"), &top, &engine.nbest(keys, &c.ctx));
+                }
+            } else {
+                let top = cands.first().map_or("", |x| x.text.as_str());
+                dump += &common::cands_lines(&id.to_string(), &c.cat, &c.ctx, &c.keys, &c.want.join("|"), top, &engine.nbest(&c.keys, &c.ctx));
+            }
+        }
     }
     let mut total = (0, 0, 0, 0);
     println!("类别                          用例  首位  前3  未召回");
@@ -91,6 +126,9 @@ fn chime评测集() {
     }
     if let Ok(out) = std::env::var("PYIME_RANKS_OUT") {
         std::fs::write(out, &ranks).unwrap();
+    }
+    if let Some(p) = cands_out {
+        std::fs::write(p, &dump).unwrap();
     }
 }
 

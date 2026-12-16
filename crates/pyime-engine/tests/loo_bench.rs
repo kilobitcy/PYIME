@@ -2,6 +2,9 @@
 //! 先忘掉这个词(保留其余学习),再看它在该拼音候选里的名次。衡量"没学过整句时能否给出用户要的句子"。
 //! PYIME_DICT=… PYIME_USER=user.txt [PYIME_GRAM=pyime.gram] cargo test -q -p pyime-engine --release --test loo_bench -- --ignored --nocapture
 //! 加 `PYIME_RANKS_OUT=a.tsv` 存逐例名次,`PYIME_RANKS_BASE=a.tsv` 与之逐例比对。
+//! 加 `PYIME_CANDS_OUT=文件` 导出每例(忘掉该词后)的 N-best 候选长表(cat=loo)。
+mod common;
+
 use pyime_engine::dict::Dict;
 use pyime_engine::engine::Engine;
 use pyime_engine::fuzzy::FuzzyConfig;
@@ -29,16 +32,26 @@ fn 留一法整句名次() {
         .collect();
     let mut ranks: BTreeMap<String, usize> = BTreeMap::new();
     let (mut h1, mut h3, mut h6) = (0, 0, 0);
-    for (typed, word) in &samples {
+    let cands_out = std::env::var("PYIME_CANDS_OUT").ok();
+    let mut dump = String::from(common::CANDS_HEADER);
+    for (n, (typed, word)) in samples.iter().enumerate() {
         engine.set_user(UserModel::import(&text, 0));
         engine.forget(word);
-        let rank = engine.candidates(typed).iter().position(|c| &c.text == word).map_or(0, |i| i + 1);
+        let cands = engine.candidates(typed);
+        let rank = cands.iter().position(|c| &c.text == word).map_or(0, |i| i + 1);
+        if cands_out.is_some() {
+            let top = cands.first().map_or("", |c| c.text.as_str());
+            dump += &common::cands_lines(&n.to_string(), "loo", "", typed, word, top, &engine.nbest(typed, ""));
+        }
         h1 += usize::from(rank == 1);
         h3 += usize::from((1..=3).contains(&rank));
         h6 += usize::from((1..=6).contains(&rank));
         ranks.insert(format!("{typed}\t{word}"), rank);
     }
     println!("样本 {}:首位 {h1},前 3 {h3},首页(6) {h6}", samples.len());
+    if let Some(p) = cands_out {
+        std::fs::write(p, &dump).unwrap();
+    }
     if let Ok(p) = std::env::var("PYIME_RANKS_OUT") {
         std::fs::write(p, ranks.iter().map(|(k, r)| format!("{k}\t{r}\n")).collect::<String>()).unwrap();
     }

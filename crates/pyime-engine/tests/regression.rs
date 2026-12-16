@@ -3,6 +3,9 @@
 //! 设 `PYIME_EN=installer/pyime.en` 时载入英文词表并追加英文用例。
 //! 输出按期望候选来源分桶的通过数;`PYIME_RANKS_OUT=文件` 存逐例名次,
 //! `PYIME_RANKS_BASE=文件` 与之前存的名次逐例比对(调参前后对照用)。
+//! `PYIME_CANDS_OUT=文件` 导出每例 N-best 候选长表(cat=reg),在断言前写盘。
+mod common;
+
 use std::collections::BTreeMap;
 
 use pyime_engine::dict::Dict;
@@ -127,7 +130,9 @@ fn 回归用例() {
     let mut buckets: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     // 逐例名次(0 表示未召回),供与上一次运行逐例比对
     let mut ranks = String::new();
-    for &(input, want, max) in &cases {
+    let cands_out = std::env::var("PYIME_CANDS_OUT").ok();
+    let mut dump = String::from(common::CANDS_HEADER);
+    for (id, &(input, want, max)) in cases.iter().enumerate() {
         let cands = engine.candidates(input);
         let pos = cands.iter().position(|c| c.text == want);
         let rank = pos.map(|i| i + 1);
@@ -139,6 +144,10 @@ fn 回归用例() {
         b.0 += 1;
         b.1 += pass as usize;
         ranks += &format!("{input}\t{want}\t{}\n", rank.unwrap_or(0));
+        if cands_out.is_some() {
+            let top = cands.first().map_or("", |c| c.text.as_str());
+            dump += &common::cands_lines(&id.to_string(), "reg", "", input, want, top, &engine.nbest(input, ""));
+        }
     }
     for (name, (n, ok)) in &buckets {
         println!("通过 {ok:>2}/{n:<2} {name}");
@@ -148,6 +157,9 @@ fn 回归用例() {
     }
     if let Ok(out) = std::env::var("PYIME_RANKS_OUT") {
         std::fs::write(out, &ranks).unwrap();
+    }
+    if let Some(p) = cands_out {
+        std::fs::write(p, &dump).unwrap();
     }
     println!("通过 {}/{}", cases.len() - bad.len(), cases.len());
     assert!(bad.is_empty(), "{}", bad.join("\n"));
