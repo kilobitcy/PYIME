@@ -65,7 +65,7 @@ fn chime评测集() {
     for c in &cases {
         let cands = engine.candidates_after(&c.keys, &c.ctx);
         // 名次从 1 起,取备选中最靠前者;None 为未召回(不在返回的至多 60 个候选里)
-        let rank = cands.iter().position(|x| c.want.iter().any(|w| *w == x.text)).map(|i| i + 1);
+        let rank = cands.iter().position(|x| c.want.contains(&x.text)).map(|i| i + 1);
         let s = stats.entry(&c.cat).or_default();
         s.0 += 1;
         s.1 += (rank == Some(1)) as usize;
