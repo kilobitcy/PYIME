@@ -9,16 +9,17 @@ Windows 11 拼音输入法。目标:界面与功能像微信输入法一样简�
 - Windows 前端:自带 TSF 前端 `PYIME.dll`(x64/x86,C++,收编自 PIME 1.3.0-stable 的 libIME2 + PIMETextService,源码在 `tsf/`),经命名管道 `\\.\pipe\<用户名>\PYIME` 直连 Rust 服务进程 `pyime-server.exe`;一条消息一个 JSON,字段沿用 PIME 协议。TSF 层长期保持 C++(设计 `docs/superpowers/specs/2026-10-23-tsf-frontend-design.md`)。
 - 词库:开源词库 + 词频起步;第二阶段训练 bigram 重排。完全离线。
 - 构建/发布:GitHub Actions 因账单锁定不可用(`release.yml` 保留待解锁);现走本机交叉编译(mingw-w64,目标 `x86_64-pc-windows-gnu`)+ `makensis` 出安装包,`gh release create` 手动发布。
-- 安装形态:独立安装包 `PYIME-<版本>-setup.exe`,不需要官方 PIME;装到 `C:\Program Files\PYIME`,`regsvr32` 注册 `x64\`、`x86\PYIME.dll`,HKLM Run `PYIME` = `pyime-server.exe --supervise`,以非提权身份启动(NSIS 插件 StdUtils `ExecShellAsUser`,在 `installer/nsis/StdUtils/`)。占用中的 DLL/exe 靠改名替换,无需重启。检测到旧版 PIME 附加包时先静默运行其卸载程序(还原 PIME 原版 DLL)。只支持 x64 Windows(32 位、ARM64 拒装)。安全:忽略 `/D=`、固定装到 Program Files;旧附加包不在 Program Files 下时不自动执行其卸载程序;降权启动退回提权(StdUtils 返回 fallback)时停掉服务端并提示注销重登。
+- 安装形态:独立安装包 `PYIME-<版本>-setup.exe`(完整包,含语法模型;另有升级包 `PYIME-<版本>-upgrade-setup.exe`,不含、不动已装的 `pyime.gram`),不需要官方 PIME;装到 `C:\Program Files\PYIME`,`regsvr32` 注册 `x64\`、`x86\PYIME.dll`,HKLM Run `PYIME` = `pyime-server.exe --supervise`,以非提权身份启动(NSIS 插件 StdUtils `ExecShellAsUser`,在 `installer/nsis/StdUtils/`)。占用中的 DLL/exe 与被映射的 pyime.gram 靠改名替换,无需重启。检测到旧版 PIME 附加包时先静默运行其卸载程序(还原 PIME 原版 DLL)。只支持 x64 Windows(32 位、ARM64 拒装)。安全:忽略 `/D=`、固定装到 Program Files;旧附加包不在 Program Files 下时不自动执行其卸载程序;降权启动退回提权(StdUtils 返回 fallback)时停掉服务端并提示注销重登。
 - TSF 前端构建:`scripts/build-tsf.sh` 用 mingw 交叉编译 `tsf/` 到 `target/tsf/{x64,x86}/PYIME.dll`;`tsf/tsf_compat.h` 补 mingw 缺的 TSF 接口(取自 windows-rs)。实机验证清单与开发脚本在 `test-kit/`(`tsf.txt`、`tsf-dev.bat`)。
 
 ## Project Layout
 - `crates/pyime-engine`:引擎(`dict` fst 词典、`rime` 词库导入、`pinyin` 音节表与切分格、`fuzzy` 10 对模糊音、`engine` 候选生成与整句 Viterbi、`user` 用户学习、`english` 英文词表与回车学习、`symbol` 符号表(精确整段词后附加符号)、`typo` 按键纠错(输入能完整切成音节且无精确整段词时,查改一处的整段词,第 2 位));`pyime-dict-build` 编译词典、`pyime-en-build` 编译英文词表 `pyime.en`(自带 IT 词表 `installer/en_it.txt`)。
-- `crates/pyime-backend`:服务进程 `pyime-server.exe`(`--supervise` 监护并重启 worker,`supervise.rs`;`--worker` 管道服务端 `pipe.rs` + `session`/`ime`/`tray`/`log`;`--quit` 让监护进程连同 worker 退出);词典 `pyime.dict`、英文词表 `pyime.en`、符号表 `symbols.txt`(自带 `installer/symbols.txt`)放在 `pyime-server.exe` 同目录,用户数据 `%LOCALAPPDATA%\PYIME\user.txt`,用户英文词表 `en.txt`、回车学习计数 `en_learned.txt`、模糊音开关 `fuzzy.txt`(每行一个关闭的规则名,如 `r=l`;含一行 `纠错` 表示关闭按键纠错;含一行 首键暂存 表示关闭首键暂存补发,改后重启输入法生效;含一行 `每页候选数=N`(3–9,缺省 6 不写)设每页候选数;不存在即全开)同目录、斜杠临时英文程序列表 `slash-apps.txt`(缺省 claude.exe/WindowsTerminal.exe/Code.exe;托盘可勾选本程序,手改后重启输入法生效)、默认中文程序列表 `chinese-apps.txt`(每行一个 exe 名,不分大小写;不在表的程序默认英文;文件不存在时写入 Weixin.exe/WeChat.exe/wps.exe/et.exe/wpp.exe,想全英文请留空文件)。
-- `scripts/package.sh <版本>`:测试 + 交叉编译 + 编词典 + makensis 一条龙(rime-ice 默认在 /tmp/rime-ice)。
+- `crates/pyime-backend`:服务进程 `pyime-server.exe`(`--supervise` 监护并重启 worker,`supervise.rs`;`--worker` 管道服务端 `pipe.rs` + `session`/`ime`/`tray`/`log`;`--quit` 让监护进程连同 worker 退出);词典 `pyime.dict`、英文词表 `pyime.en`、符号表 `symbols.txt`(自带 `installer/symbols.txt`)放在 `pyime-server.exe` 同目录;语法模型 `pyime.gram`(万象 wanxiang-lts-zh-hans,CC BY 4.0,`scripts/fetch-gram.sh` 按 sha256 取并缓存于 ~/.cache/pyime/,不入库)同目录,内存映射载入、后台预热,用户数据 `%LOCALAPPDATA%\PYIME\user.txt`,用户英文词表 `en.txt`、回车学习计数 `en_learned.txt`、模糊音开关 `fuzzy.txt`(每行一个关闭的规则名,如 `r=l`;含一行 `纠错` 表示关闭按键纠错;含一行 首键暂存 表示关闭首键暂存补发,改后重启输入法生效;含一行 `语法模型` 表示不载入语法模型,改后重启输入法生效;含一行 `每页候选数=N`(3–9,缺省 6 不写)设每页候选数;不存在即全开)同目录、斜杠临时英文程序列表 `slash-apps.txt`(缺省 claude.exe/WindowsTerminal.exe/Code.exe;托盘可勾选本程序,手改后重启输入法生效)、默认中文程序列表 `chinese-apps.txt`(每行一个 exe 名,不分大小写;不在表的程序默认英文;文件不存在时写入 Weixin.exe/WeChat.exe/wps.exe/et.exe/wpp.exe,想全英文请留空文件)。
+- `scripts/package.sh <版本>`:测试前先 fetch-gram.sh;测试 + 交叉编译 + 编词典 + makensis 两次:完整包 `PYIME-<版本>-setup.exe`(含 gram)与升级包 `PYIME-<版本>-upgrade-setup.exe`(不含,不动已装的 gram,缺失时提示)(rime-ice 默认在 /tmp/rime-ice)。
 - `scripts/windows/`:托盘菜单不可用(输入法卡死)时的备用办法,用户手工改 `user.txt` 后使其生效(`edit-user.bat` 停输入法→记事本编辑→重启;`reload-user.bat` 直接重启;逻辑在 `user-reload.ps1`,含备份、UTF-8 校验、去 BOM/CRLF)。ps1 须存为 UTF-8 BOM + CRLF,bat 保持纯 ASCII。
 - 调参观察:`PYIME_DICT=… cargo test -p pyime-engine --release --test real_engine -- --ignored --nocapture`(`PYIME_INPUTS` 指定拼音)。
-- 回归对照:`PYIME_DICT=$PWD/installer/pyime.dict PYIME_GRAM=/tmp/gram/pyime.gram PYIME_EN=$PWD/installer/pyime.en cargo test -q -p pyime-engine --release --test regression -- --ignored --nocapture`;输出按期望候选来源(整段词/整句/前缀词,·模糊)分桶的通过数。调参前加 `PYIME_RANKS_OUT=/tmp/base.tsv` 存逐例名次,调参后加 `PYIME_RANKS_BASE=/tmp/base.tsv` 逐例比对(救回首位/跌出首位/其余变化)。不设 `PYIME_EN` 则不载英文、不跑英文用例。
+- 回归对照:`PYIME_DICT=$PWD/installer/pyime.dict PYIME_GRAM=$PWD/installer/pyime.gram PYIME_EN=$PWD/installer/pyime.en cargo test -q -p pyime-engine --release --test regression -- --ignored --nocapture`;输出按期望候选来源(整段词/整句/前缀词,·模糊)分桶的通过数。调参前加 `PYIME_RANKS_OUT=/tmp/base.tsv` 存逐例名次,调参后加 `PYIME_RANKS_BASE=/tmp/base.tsv` 逐例比对(救回首位/跌出首位/其余变化)。不设 `PYIME_EN` 则不载英文、不跑英文用例。
+- Chime 外部基准:tyrchen/chime 提交 9972eed 的 benchmarks/dev_suite.tsv(数据不入库),`git clone https://github.com/tyrchen/chime /tmp/chime && git -C /tmp/chime checkout 9972eed` 后 `CHIME_TSV=/tmp/chime/benchmarks/dev_suite.tsv PYIME_DICT=$PWD/installer/pyime.dict [PYIME_GRAM=$PWD/installer/pyime.gram] cargo test -q -p pyime-engine --release --test chime_bench -- --ignored --nocapture`;只作诊断与前后对照,不按个别用例打补丁。映射/整读等价:同样环境变量跑 `--test gram_mmap`。
 
 ## Commands
 ```bash
@@ -29,7 +30,7 @@ Windows 11 拼音输入法。目标:界面与功能像微信输入法一样简�
 #   cargo build --release --target x86_64-pc-windows-gnu -p pyime-backend
 #   scripts/build-tsf.sh
 #   cp target/x86_64-pc-windows-gnu/release/pyime-server.exe installer/pyime-server.exe
-#   makensis -DVERSION=<版本> installer/pyime.nsi(需先有 installer/licenses/,一般直接用 scripts/package.sh <版本>)
+#   makensis -DVERSION=<版本> installer/pyime.nsi(不带 -DWITH_GRAM 出升级包 PYIME-<版本>-upgrade-setup.exe,不含 gram;带 -DWITH_GRAM 出完整包 PYIME-<版本>-setup.exe,须先 scripts/fetch-gram.sh;需先有 installer/licenses/,一般直接用 scripts/package.sh <版本>)
 # 依赖验收:x86_64-w64-mingw32-objdump -p <exe> | grep 'DLL Name'(不得含 libgcc/libwinpthread)
 ```
 

@@ -13,7 +13,12 @@ Unicode true
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
 Name "PYIME ${VERSION}"
-OutFile "PYIME-${VERSION}-setup.exe"
+; 完整包(-DWITH_GRAM)含语法模型 pyime.gram,首次安装用;升级包不含,不动已装的 pyime.gram
+!ifdef WITH_GRAM
+  OutFile "PYIME-${VERSION}-setup.exe"
+!else
+  OutFile "PYIME-${VERSION}-upgrade-setup.exe"
+!endif
 RequestExecutionLevel admin
 InstallDir "$PROGRAMFILES64\PYIME"
 ShowInstDetails show
@@ -126,10 +131,20 @@ Section "安装"
   SetOutPath "$INSTDIR\icons"
   File "icons\chi_full_capsoff.ico"
   File "icons\eng_full_capsoff.ico"
-  ; 可选语法模型:安装程序旁边有 pyime.gram 就一并装上(体积大,单独下载)
+; pyime.gram 被服务端内存映射;其他用户会话的实例只靠 taskkill 异步结束,可能仍占用,故同 exe 改名替换
+!ifdef WITH_GRAM
+  !insertmacro SwapFile "$INSTDIR" "pyime.gram" "pyime.gram"
+!else
+  ; 升级包:安装程序旁边有 pyime.gram 就复制(离线补装);否则保留已装的,缺失时提示
   ${If} ${FileExists} "$EXEDIR\pyime.gram"
+    Delete "$INSTDIR\pyime.gram.old-*"
+    !insertmacro RetireFile "$INSTDIR\pyime.gram"
     CopyFiles /SILENT "$EXEDIR\pyime.gram" "$INSTDIR\pyime.gram"
   ${EndIf}
+  ${IfNot} ${FileExists} "$INSTDIR\pyime.gram"
+    MessageBox MB_ICONEXCLAMATION "未装语法模型,候选准确度会下降,请下载完整安装包。" /SD IDOK
+  ${EndIf}
+!endif
   !insertmacro SwapFile "$INSTDIR\x64" "PYIME.dll" "..\target\tsf\x64\PYIME.dll"
   !insertmacro SwapFile "$INSTDIR\x86" "PYIME.dll" "..\target\tsf\x86\PYIME.dll"
   SetRebootFlag false ; 挪开的旧文件留待下次重启删除即可,不提示重启
@@ -188,7 +203,8 @@ Section "Uninstall"
   Delete "$INSTDIR\pyime.dict"
   Delete "$INSTDIR\pyime.en"
   Delete "$INSTDIR\symbols.txt"
-  Delete "$INSTDIR\pyime.gram"
+  Delete "$INSTDIR\pyime.gram.old-*"
+  !insertmacro RetireFile "$INSTDIR\pyime.gram"
   Delete "$INSTDIR\NOTICE.md"
   RMDir /r "$INSTDIR\icons"
   RMDir /r "$INSTDIR\licenses"

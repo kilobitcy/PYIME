@@ -213,8 +213,12 @@ impl Engine {
     }
 
     fn gram_bonus(&self, ctx: &str, w: &str) -> f64 {
-        let gram = self.gram.as_ref().map_or(0.0, |g| self.gram_weight * (g.bonus(ctx, w) - self.gram_threshold).max(0.0));
-        gram + self.user.collocation(ctx, w)
+        self.model_bonus(ctx, w) + self.user.collocation(ctx, w)
+    }
+
+    /// 搭配加分中来自语法模型的部分(不含个人搭配)。
+    fn model_bonus(&self, ctx: &str, w: &str) -> f64 {
+        self.gram.as_ref().map_or(0.0, |g| self.gram_weight * (g.bonus(ctx, w) - self.gram_threshold).max(0.0))
     }
 
     /// 设多字词每次模糊替换的惩罚;单字词另加 `SINGLE_CHAR_FUZZY_EXTRA`(0.5)。
@@ -465,12 +469,15 @@ impl Engine {
     fn assemble(&self, input: &str, words: &[Word]) -> (Vec<Candidate>, Option<f64>) {
         let Some(far) = words.iter().map(|w| w.end).max() else { return (Vec::new(), None) };
         let bigram = |ctx: &str, w: &str| self.gram_bonus(ctx, w);
-        let scored = sentences(input, words, far, &bigram);
+        let model = |ctx: &str, w: &str| self.model_bonus(ctx, w);
+        let scored = sentences(input, words, far, &bigram, &model);
+        // 与整段词、纠错比分一律用不含语法模型分的得分(.3):整段词没有句内搭配可加,
+        // 带模型分比会让整句凭每个词边界白拿的搭配分压过整段词与纠错(shenmr 的 什么 被 什么人 挤掉)
         // 供按键纠错比分:所有整句里的最高分
-        let best_sentence = scored.iter().map(|s| s.1).reduce(f64::max);
+        let best_sentence = scored.iter().map(|s| s.3).reduce(f64::max);
         // 学过的模糊词只影响整句之间的分档(.2);置前只看第一条真正无模糊的精确整句的得分,
         // 免得学过模糊词的整句占首位后,精确整句不再参与判断、低频整段模糊词反被顶到第一
-        let top_sentence = scored.iter().find(|s| s.2 && s.0.fuzzy == 0).map(|s| s.1);
+        let top_sentence = scored.iter().find(|s| s.2 && s.0.fuzzy == 0).map(|s| s.3);
         let top_exact = top_sentence.is_some();
         let sents: Vec<Candidate> = scored.into_iter().map(|s| s.0).collect();
         let mut firsts: Vec<&Word> = words.iter().filter(|w| w.start == 0).collect();
@@ -663,9 +670,10 @@ fn insert_english<'a>(out: &mut Vec<Candidate>, at: usize, input: &str, hits: im
 }
 
 /// 在 [0, far] 上做束搜索 Viterbi,返回至多 `SENTENCES` 条拆成 ≥2 个词的整句(得分从高到低)。
-/// `bigram(上文, 词)` 给相邻词的搭配加分。
+/// `bigram(上文, 词)` 给相邻词的搭配加分,`model` 是其中来自语法模型的部分;
+/// 返回 (候选, 得分, 是否精确, 扣掉句中语法模型分后的得分)。
 /// 相邻两词之间若是抢音切分(见 `pinyin::steals`),另扣 `SPLIT_PENALTY` 及后一词的个人学习加分。
-fn sentences(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str, &str) -> f64) -> Vec<(Candidate, f64, bool)> {
+fn sentences(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str, &str) -> f64, model: &dyn Fn(&str, &str) -> f64) -> Vec<(Candidate, f64, bool, f64)> {
     // best[pos] = 到达 pos 的前 BEAM 条路径:(得分, 词下标, 前驱位置上的名次, 路径末尾几个字)
     let mut best: Vec<Vec<(f64, usize, usize, String, bool)>> = vec![Vec::new(); far + 1];
     let mut order: Vec<usize> = (0..words.len()).filter(|&i| words[i].end <= far).collect();
@@ -694,7 +702,7 @@ fn sentences(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str, &str
         exact.sort_by(|a, b| b.0.total_cmp(&a.0));
         best[w.end] = exact;
     }
-    let mut out: Vec<(Candidate, f64, bool)> = Vec::new();
+    let mut out: Vec<(Candidate, f64, bool, f64)> = Vec::new();
     for r in 0..best[far].len() {
         let (mut pos, mut rank) = (far, r);
         let (mut path, mut fuzzy, mut pairs, mut cuts) = (Vec::new(), 0u8, 0u16, Vec::new());
@@ -713,21 +721,28 @@ fn sentences(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str, &str
         path.reverse();
         let text: String = path.iter().map(|w| w.text.as_str()).collect();
         if path.len() >= 2 && out.len() < BEAM && !out.iter().any(|c| c.0.text == text) {
+            // 沿路径按搜索时同样的上文(前文末 3 字)重算语法模型分
+            let mut ctx = tail(&path[0].text);
+            let mut gram = 0.0;
+            for w in &path[1..] {
+                gram += model(&ctx, &w.text);
+                ctx = tail(&format!("{ctx}{}", w.text));
+            }
             out.push(({
                 cuts.sort_unstable();
                 Candidate { text, consumed: far, fuzzy, pairs, cuts, parts: fuzzy_parts(&path), source: Source::Sentence, fixed: None }
-            }, best[far][r].0, !best[far][r].4));
+            }, best[far][r].0, !best[far][r].4, best[far][r].0 - gram));
         }
     }
     // 三档:精确 / 仅模糊 / 含残缺音节;各档按得分,取 3+2+1 条,免得被前一档的噪声挤掉
-    let class = |s: &(Candidate, f64, bool)| if s.2 { 0 } else if s.0.fuzzy > 0 { 1 } else { 2 };
+    let class = |s: &(Candidate, f64, bool, f64)| if s.2 { 0 } else if s.0.fuzzy > 0 { 1 } else { 2 };
     let mut picked = Vec::new();
     for (c, quota) in [(0, SENTENCES), (1, 2), (2, 1)] {
         picked.extend(out.iter().filter(|s| class(s) == c).take(quota).cloned());
     }
     // 名额分完后,精确与模糊整句按得分合排(精确另加 SENTENCE_EXACT_MARGIN),残缺档仍垫底:
     // 模糊惩罚已计入得分,再按档整体置后会让 亲是靠 这类精确拼凑压过 请思考
-    let key = |s: &(Candidate, f64, bool)| s.1 + if class(s) == 0 { SENTENCE_EXACT_MARGIN } else { 0.0 };
+    let key = |s: &(Candidate, f64, bool, f64)| s.1 + if class(s) == 0 { SENTENCE_EXACT_MARGIN } else { 0.0 };
     picked.sort_by(|a, b| (class(a) == 2).cmp(&(class(b) == 2)).then(key(b).total_cmp(&key(a))));
     picked
 }
@@ -797,6 +812,20 @@ mod tests {
         let c = e.candidates("woaini");
         assert_eq!((c[0].text.as_str(), c[0].consumed), ("我爱你", 6));
         assert!(c.iter().any(|c| c.text == "我爱" && c.consumed == 4));
+    }
+
+    #[test]
+    fn 整句另给不含语法模型分的得分() {
+        // 语法模型分只用于整句之间排序;与整段词、纠错比分时须扣掉,两边才同一口径
+        let e = engine(&[("wo", "我", 5000), ("ai", "爱", 5000), ("ni", "你", 5000)]);
+        let words = e.words("woaini", "");
+        let none = |_: &str, _: &str| 0.0;
+        let model = |_: &str, w: &str| if w == "爱" { 7.0 } else { 0.0 };
+        let base = sentences("woaini", &words, 6, &none, &none);
+        let with = sentences("woaini", &words, 6, &model, &model);
+        let (b, w) = (base.iter().find(|s| s.0.text == "我爱你").unwrap(), with.iter().find(|s| s.0.text == "我爱你").unwrap());
+        assert!((w.1 - b.1 - 7.0).abs() < 1e-9);
+        assert!((w.3 - b.3).abs() < 1e-9 && (b.3 - b.1).abs() < 1e-9);
     }
 
     #[test]

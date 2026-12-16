@@ -1311,6 +1311,16 @@ fn fuzzy含首键暂存行即关闭_托盘重写后保留() {
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "r=l\n纠错\n首键暂存\n");
 }
 
+#[test]
+fn fuzzy含语法模型行_托盘重写后保留() {
+    let p = crate::ime::temp_user_path("gram-off-tray");
+    let f = p.with_file_name("fuzzy.txt");
+    std::fs::write(&f, "首键暂存\n语法模型\n").unwrap();
+    let mut s = Session::new(Ime::with_user_path(engine(), p.clone()));
+    assert_eq!(menu_cmd(&mut s, tray::CMD_TYPO)["return"], true);
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "纠错\n首键暂存\n语法模型\n");
+}
+
 /// 右键菜单"每页候选数"子菜单中勾选的数目。
 fn page_checked(s: &mut Session) -> Vec<String> {
     let r = s.handle(&json!({"method": "onMenu", "seqNum": 5, "id": "windows-mode-icon"}));

@@ -44,7 +44,7 @@ CHIME_TSV=/tmp/chime/benchmarks/dev_suite.tsv PYIME_DICT=$PWD/installer/pyime.di
 - 存储改为内部枚举 `Owned(Vec<u8>)` / `Mapped(memmap2::Mmap)`,`fn bytes(&self) -> &[u8]` 一次 match;不用 `dyn`,热路径无虚调用。查询逻辑不变。
 - 保留 `Gram::from_bytes(Vec<u8>)`;新增 `Gram::open(path)`:只读打开、`Mmap::map`、再走与 `from_bytes` 相同的头部与长度校验。
 - 新依赖 `memmap2`(用户已确认),加在 `pyime-engine`;须确认 `x86_64-pc-windows-gnu` 交叉编译通过且不引入 mingw 运行库。
-- unsafe 仅 `open` 内一处,注释写准前提:文件在映射期间不被截断或改写;安装器先停服务端再覆盖;开发目录下手动替换文件须先停输入法。越界访问另有 `units` 检查兜底。
+- unsafe 仅 `open` 内一处,注释写准前提:文件在映射期间不被截断或改写;安装器先停服务端再覆盖;开发目录下手动替换文件须先停输入法。`units` 只在映射时校验一次、不构成兜底:Windows 禁止截断映射中的文件但可原地改写(读到脏数据),Linux 上截断会 SIGBUS。
 
 ### 服务端 `ime.rs`
 - `load()` 改用 `Gram::open`;失败写日志后不用模型,行为同文件缺失。
@@ -52,7 +52,7 @@ CHIME_TSV=/tmp/chime/benchmarks/dev_suite.tsv PYIME_DICT=$PWD/installer/pyime.di
 - 关闭开关:`fuzzy.txt` 含一行 `语法模型` 表示不载入 gram(沿用该文件"每行一个关闭项"的约定,改后重启输入法生效);不加托盘菜单。
 
 ### 安装器 `installer/pyime.nsi`
-- `StopServer` 在放文件前已停掉服务端,gram 与 `pyime.dict` 一样用普通 `File`,无需改名替换,卸载段已有 `Delete "$INSTDIR\pyime.gram"`,不变。
+- `StopServer` 在放文件前已停掉服务端;但其他用户会话里的实例只靠 `taskkill /F` 异步结束,可能仍映射着 gram,故 gram 与 exe/DLL 一样改名替换(`SwapFile`;升级包离线补装与卸载段用 `RetireFile`,先清 `.old-*`)。(2026-12-08 终审后修订;原写"用普通 `File`、无需改名",且原 `File` 位于 `SetOutPath "$INSTDIR\icons"` 之后,会把 gram 装进 `icons\`。)
 - 当前未设 `SetCompressor`,用默认 zlib;gram 几乎不可压缩,安装包约增 360–380MB,低于 NSIS 2GB 与 GitHub Release 单文件上限。不改压缩方式。
 - 打包形态(用户已确认):每版出两个包,`pyime.nsi` 以 `!ifdef WITH_GRAM` 区分。
   - 完整包 `PYIME-<版本>-setup.exe`(`-DWITH_GRAM`):含 gram,首次安装用。
@@ -92,6 +92,42 @@ Windows 实机(写入 `test-kit/tsf.txt` 新一节):
 ## 不做
 - 精简版 gram;gram 权重与阈值调参(留给第 6 项)。
 - 简拼、双拼(`chime_bench` 对应类别只报告)。
+
+## 实测(2026-12-08)
+数据均来自本机运行输出,Windows 实机项见末条。
+
+### chime_bench(1186 例,dev_suite.tsv @ 9972eed;首位 / 前 3 / 未召回)
+| 类别 | 用例 | 不带 gram | 带 gram |
+|---|---|---|---|
+| code_switching | 75 | 0 / 0 / 75 | 0 / 0 / 75 |
+| context_homophones | 110 | 69 / 107 / 0 | 92 / 109 / 0 |
+| copula_classifier | 100 | 60 / 78 / 22 | 77 / 88 / 10 |
+| daily_spoken | 120 | 82 / 94 / 26 | 94 / 107 / 12 |
+| dangling_trap_adversarial | 80 | 55 / 64 / 16 | 58 / 70 / 8 |
+| de_di_de_zai | 100 | 58 / 81 / 19 | 66 / 83 / 16 |
+| fuzzy_pinyin | 74 | 63 / 69 / 0 | 62 / 70 / 0 |
+| hiatus_segmentation | 81 | 76 / 77 / 3 | 76 / 80 / 0 |
+| idioms_proverbs_poetry | 90 | 87 / 88 / 2 | 89 / 89 / 1 |
+| motor_typos | 75 | 43 / 56 / 14 | 35 / 51 / 20 |
+| polyphones_heteronyms | 90 | 63 / 81 / 9 | 66 / 74 / 14 |
+| skeleton_abbr | 11 | 0 / 0 / 11 | 0 / 0 / 11 |
+| tech_prose_writing | 90 | 49 / 57 / 32 | 58 / 68 / 20 |
+| verbal_complements | 90 | 58 / 75 / 15 | 70 / 80 / 10 |
+| 合计 | 1186 | 763 / 927 / 244 | 843 / 969 / 197 |
+
+带 gram 相对不带:救回首位 162,跌出首位 82,其余变化 68。跌出的 82 例分布在 de_di_de_zai 15、polyphones_heteronyms 11、tech_prose_writing 10、daily_spoken 10、motor_typos 9、verbal_complements 8、dangling_trap_adversarial 8、copula_classifier 7、fuzzy_pinyin 3、context_homophones 1;其中 42 例是第 1 掉到第 2,26 例变为未召回,其余掉到第 3–7。
+
+### 回归(68 例)
+不带 gram 通过 58/68;带 gram 通过 66/68。逐例比对:救回首位 7(请确认、请思考、流程中、我不干预、口语差、从项目、能减少),跌出首位 2(过程中、我希望,均 1→2),其余变化 6。仍未过:分钟(第 2)、今天星期几(第 7)。
+
+### gram_mmap
+查询 1264 条,bonus 比对 40595 对,整读与映射结果一致;整读 14.38 s,映射 14.13 s。
+
+### 安装包体积(0.1.27-gramtest)
+完整包 352,200,190 字节;升级包 13,847,615 字节。
+
+### 待实机
+Windows 实机项(私有字节、冷启动每键耗时、安装行为)待 `test-kit/tsf.txt` 第十四节。
 
 ## 后续(已与用户确认的顺序)
 1. Chime 评测集接入(本文) 2. 完整 gram 随包(本文) 3. 错键代价按键距分级、重复字母、共用 n、按分排位 4. 负反馈学习 5. 按程序词亲和 6. 融合权重离线拟合 7. Chime 神经模型 Windows CPU 可行性验证。各项单独出设计。

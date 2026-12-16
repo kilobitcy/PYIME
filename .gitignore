@@ -4,5 +4,6 @@ installer/licenses/
 installer/*-setup.exe
 installer/pyime.dict
 installer/pyime.en
+installer/pyime.gram
 dist/
 .claude/scheduled_tasks.lock

@@ -298,3 +298,33 @@ fn 重新加载清掉待备份标志_不覆盖更早的淘汰备份() {
     assert!(std::fs::read_to_string(&p).unwrap().contains("ni\t你"));
     assert_eq!(std::fs::read_to_string(&bak).unwrap(), "旧备份");
 }
+
+/// 最小合法 gram:正确头部、单元数 0(0x24 处),长度恰为数组起点 0x2c。
+fn tiny_gram(name: &str) -> PathBuf {
+    let p = temp_user_path(name).with_file_name("pyime.gram");
+    let mut b = b"Rime::Grammar/".to_vec();
+    b.resize(0x2c, 0);
+    std::fs::write(&p, &b).unwrap();
+    p
+}
+
+#[test]
+fn 语法模型_文件有效即载入() {
+    assert!(load_gram(Some(tiny_gram("gram-ok")), None).is_some());
+    assert!(load_gram(Some(tiny_gram("gram-other")), Some("r=l\n纠错\n")).is_some());
+}
+
+#[test]
+fn 语法模型_fuzzy含语法模型行即不载入() {
+    assert!(load_gram(Some(tiny_gram("gram-off")), Some("r=l\n语法模型\n")).is_none());
+    assert!(load_gram(Some(tiny_gram("gram-off-bom")), Some("\u{feff}语法模型\r\n")).is_none());
+}
+
+#[test]
+fn 语法模型_缺失或无效时不用模型() {
+    assert!(load_gram(None, None).is_none());
+    assert!(load_gram(Some(temp_user_path("gram-missing").with_file_name("pyime.gram")), None).is_none());
+    let bad = temp_user_path("gram-bad").with_file_name("pyime.gram");
+    std::fs::write(&bad, b"garbage").unwrap();
+    assert!(load_gram(Some(bad), None).is_none());
+}

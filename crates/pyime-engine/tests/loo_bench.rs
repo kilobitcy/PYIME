@@ -1,6 +1,6 @@
 //! 留一法整句评测(忽略):对 user.txt 里每条"拼音 ≥8 字母、词 ≥3 字"的选择,
 //! 先忘掉这个词(保留其余学习),再看它在该拼音候选里的名次。衡量"没学过整句时能否给出用户要的句子"。
-//! PYIME_DICT=… PYIME_USER=user.txt cargo test -q -p pyime-engine --release --test loo_bench -- --ignored --nocapture
+//! PYIME_DICT=… PYIME_USER=user.txt [PYIME_GRAM=pyime.gram] cargo test -q -p pyime-engine --release --test loo_bench -- --ignored --nocapture
 //! 加 `PYIME_RANKS_OUT=a.tsv` 存逐例名次,`PYIME_RANKS_BASE=a.tsv` 与之逐例比对。
 use pyime_engine::dict::Dict;
 use pyime_engine::engine::Engine;
@@ -14,6 +14,10 @@ fn 留一法整句名次() {
     let dict = std::env::var("PYIME_DICT").expect("需设置 PYIME_DICT");
     let text = std::fs::read_to_string(std::env::var("PYIME_USER").expect("需设置 PYIME_USER")).unwrap();
     let mut engine = Engine::new(Dict::from_bytes(std::fs::read(dict).unwrap()).unwrap(), FuzzyConfig::default());
+    // 可选 `PYIME_GRAM=pyime.gram`:带语法模型对照(用 Gram::open 映射,与服务端一致)
+    if let Ok(g) = std::env::var("PYIME_GRAM") {
+        engine.set_gram(pyime_engine::gram::Gram::open(std::path::Path::new(&g)).unwrap());
+    }
     let samples: Vec<(String, String)> = text
         .lines()
         .filter(|l| !l.starts_with('@'))
