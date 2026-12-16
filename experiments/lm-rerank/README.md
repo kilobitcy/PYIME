@@ -23,3 +23,25 @@
 
 ## 单测
 `cd experiments/lm-rerank && /tmp/lmr/venv/bin/python -m unittest test_lmr -v`
+
+## 笔记本测速(联想 YogaPro 14s APH8,Ryzen 7 7840HS)
+1. 下载 llama.cpp 官方预编译包 `llama-b13361-bin-win-cpu-x64.zip`(https://github.com/ggml-org/llama.cpp/releases/tag/b13361),解压到新建空目录,如 `C:\lmr\llama`。
+2. 把本机 `/tmp/lmr/models/qwen3-0.6b-base-q4_k_m.gguf` 拷到 `C:\lmr\`,核对 `certutil -hashfile C:\lmr\qwen3-0.6b-base-q4_k_m.gguf SHA256` 等于 `1b7bf3fee4559b1f8d1ae0f4123278220a388e4a157d7e47b1e89376fd86800a`。
+3. 接电源、关闭其他大程序,在 `C:\lmr\llama` 的 cmd 中运行:
+   `llama-bench.exe -m C:\lmr\qwen3-0.6b-base-q4_k_m.gguf -p 16,32,64,128,256 -n 0 -t 4,8,16 -r 5 -o md > C:\lmr\bench-laptop.md 2> C:\lmr\bench-laptop-err.txt`
+4. (可选)拔掉电源再跑一次,输出改名 `bench-laptop-battery.md`,并记下是否明显发热/掉电。
+5. 把 `bench-laptop*.md`、`bench-laptop-err.txt` 贴回。
+注:llama-bench 的 stderr 不含指令集信息(本机也是);本机构建用 `-march=native`(Xeon E5-2673 v3:AVX2、FMA,无 AVX-512),预编译包的指令集以其 release 说明为准。
+
+## 折算方法
+每键只算候选续算,约为一次处理"每键 token 数"个 token 的提示。设本机同线程数下 `llama-bench` 在最接近每键 token p95(本机实测 112)的 `pp` 档速度为 v本机(t/s),
+本机实测每键 p95 为 T本机(ms),校正系数 r = T本机 ÷ (每键 token p95 ÷ v本机 × 1000)(反映逐候选续算、Python 开销与小批量固定开销)。
+笔记本估计 p95 = r × 每键 token p95 ÷ v笔记本 × 1000,v笔记本取笔记本同档最快线程数的速度。
+估计值与判定线 50 ms 相差不到 2 倍(25–100 ms)时,请用户在笔记本上装 Python 跑 `timing.py` 定论。
+
+本机实测(Xeon E5-2673 v3,Python/llama-cpp-python,样本 2000,每键平均 11.2 候选、token p50 35 / p95 112):
+| 线程 | 每键 p50 / p95 ms | pp128 t/s | 理想 p95(112 ÷ v)ms | r |
+|---|---|---|---|---|
+| 4 | 551.5 / 1556.1 | 228.0 | 491 | 3.17 |
+| 8 | 347.8 / 960.4 | 437.1 | 256 | 3.75 |
+RSS 增量约 730 MB(含 logits_all 缓冲约 148 MB,产品实现不需要)。
