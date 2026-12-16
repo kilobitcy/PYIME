@@ -437,9 +437,15 @@ impl Engine {
         }
         // 用户短语(含词库外的,如单独学过的 落盘)从每个可达位置起都可匹配,供整句拼用;
         // 句中只取多字短语:单字学习多是简拼/模糊(s→上、n→了),按精确词插进句中会拼出噪声
+        let dict_count = words.len();
         for a in (0..input.len()).filter(|&a| reach[a]) {
             for (typed, text, bonus) in self.user.matching(&input[a..]).into_iter().filter(|p| a == 0 || p.1.chars().count() > 1) {
                 let end = a + typed.len();
+                // 没吃满输入、而词库在同一起点按另一长度给出同一个词时,学到的键是残缺/简拼变体
+                // (只打 jiesu 时选过 解锁),不当精确词切进句中(yijiesuo 拼出 已解锁哦)
+                if end < input.len() && words[..dict_count].iter().any(|w| w.start == a && w.end != end && w.text == text) {
+                    continue;
+                }
                 if !words.iter().any(|w| w.start == a && w.end == end && w.text == text) {
                     words.push(Word { start: a, end, text: text.to_string(), score: USER_PHRASE_BASE + bonus, fuzzy: 0, pairs: 0, cuts: Vec::new(), partial: false, learned: false, last: end, bonus });
                 }
@@ -872,6 +878,24 @@ mod tests {
             e.learn("luopan", "落盘");
         }
         assert!(texts(&e, "xianluopan").contains(&"先落盘".to_string()));
+    }
+
+    #[test]
+    fn 残缺键学过的短语不截断词库里更长的同词() {
+        // 只打 jiesu 时选过 解锁;再打 yijiesuo 不应切成 已|解锁(jiesu)|哦(o)
+        let mut e = engine(&[
+            ("yi", "已", 50_000), ("jie suo", "解锁", 20_000), ("jie", "解", 30_000),
+            ("suo", "锁", 20_000), ("su", "苏", 20_000), ("o", "哦", 20_000),
+        ]);
+        e.learn("jiesu", "解锁");
+        for _ in 0..11 {
+            e.learn("o", "哦");
+        }
+        assert_eq!(texts(&e, "yijiesuo")[0], "已解锁");
+        assert_eq!(texts(&e, "jiesuo")[0], "解锁");
+        assert!(!texts(&e, "jiesuo").contains(&"解锁哦".to_string()));
+        // 仍按残缺键吃满输入时照常用
+        assert_eq!(texts(&e, "jiesu")[0], "解锁");
     }
 
     #[test]
