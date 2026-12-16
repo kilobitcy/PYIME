@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 import lmr
+import score
 
 HEAD = "id\tcat\tctx\tkeys\twant\tbase_top\ttext\tsource\tscore\tplain\n"
 
@@ -78,3 +79,17 @@ class EvaluateTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScoreTest(unittest.TestCase):
+    def test_token_logprobs(self):
+        import math
+        # 两个 token 的 logits 行;第一行均匀,第二行偏向 token 0
+        rows = [[0.0, 0.0], [math.log(3.0), 0.0]]
+        lp = score.token_logprobs(rows, [1, 0])
+        self.assertAlmostEqual(lp[0], math.log(0.5))
+        self.assertAlmostEqual(lp[1], math.log(0.75))
+
+    def test_to_score取两种先验前limit个的并集(self):
+        c = case("乙", [("乙", -1.0, -9.0), ("甲", -2.0, -1.0), ("丙", -3.0, -3.0)])
+        self.assertEqual(sorted(r.text for r in score.to_score(c, 1)), ["乙", "甲"])
