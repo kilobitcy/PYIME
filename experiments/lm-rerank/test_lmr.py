@@ -77,8 +77,23 @@ class EvaluateTest(unittest.TestCase):
         self.assertFalse(lmr.reachable(case("丙", [("乙", 0, 0)]), "score", None))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class BetaTest(unittest.TestCase):
+    def _case(self):
+        return case("乙", [("乙", -3.0, -3.0), ("甲", -1.0, -1.0)])
+
+    def test_beta够大时首位为引擎首位(self):
+        c = self._case()
+        # LM 与先验都偏向 甲
+        lm = {("1", "乙"): (-20.0, 2), ("1", "甲"): (-5.0, 2)}
+        self.assertEqual(lmr.rerank(c, lm, 1.0, "sum", "score", 10)[0], "甲")
+        self.assertEqual(lmr.rerank(c, lm, 1.0, "sum", "score", 10, beta=100.0)[0], "乙")
+
+    def test_beta为0与未传一致(self):
+        c = self._case()
+        lm = {("1", "乙"): (-20.0, 2), ("1", "甲"): (-5.0, 2)}
+        self.assertEqual(lmr.rerank(c, lm, 0.5, "mean", "plain", 10, beta=0.0),
+                         lmr.rerank(c, lm, 0.5, "mean", "plain", 10))
+        self.assertEqual(lmr.rerank(c, lm, 0.0, "sum", "score", 10, beta=0.0), ["甲", "乙"])
 
 
 class ScoreTest(unittest.TestCase):
@@ -93,3 +108,7 @@ class ScoreTest(unittest.TestCase):
     def test_to_score取两种先验前limit个的并集(self):
         c = case("乙", [("乙", -1.0, -9.0), ("甲", -2.0, -1.0), ("丙", -3.0, -3.0)])
         self.assertEqual(sorted(r.text for r in score.to_score(c, 1)), ["乙", "甲"])
+
+
+if __name__ == "__main__":
+    unittest.main()

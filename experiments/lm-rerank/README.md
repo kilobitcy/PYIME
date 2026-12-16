@@ -16,7 +16,8 @@
 1. 导出候选(见计划 Task 2 Step 9):`/tmp/lmr/out/{dev,holdout,prefix,loo,reg}.tsv`。
 2. 可达上限:`python3 fuse.py ceiling --cands /tmp/lmr/out/dev.tsv`。
 3. 打分:`/tmp/lmr/venv/bin/python -I score.py --model … --cands … --prompt nl|say|doc --out …`。
-4. 只在 dev 上选配置:`python3 fuse.py grid --cands /tmp/lmr/out/dev.tsv --lm <模型>-<提示>=<文件> … --write-config config.json`,提交 config.json。
+4. 融合分 = LM 对数概率(sum 或按 token 平均) + λ×先验 + β×(是否引擎现首位);β 是现首位加成,足够大即退回不重排,只在 dev 上选。
+   只在 dev 上选配置:`python3 fuse.py grid --cands /tmp/lmr/out/dev.tsv --lm <模型>-<提示>=<文件> … --write-config config.json`,提交 config.json。
 5. holdout 只跑一次,再跑留一法与回归:`python3 fuse.py eval --cands … --lm … --config config.json`。
 6. 延迟与内存:`timing.py`;笔记本见下节。
 

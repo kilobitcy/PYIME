@@ -51,15 +51,16 @@ def top_k(case, prior, k):
     return rows if k is None else rows[:k]
 
 
-def rerank(case, lm, lam, norm, prior, k):
-    """重排后的候选文字序列。引擎首位不在前 k 个吃满候选里时(英文、纠错、前缀词等)原样保留引擎首位。"""
+def rerank(case, lm, lam, norm, prior, k, beta=0.0):
+    """重排后的候选文字序列。融合分 = LM 项 + lam × 先验 + beta × (是否引擎现首位)。
+    beta 是引擎现首位加成,足够大即退回不重排。引擎首位不在前 k 个吃满候选里时(英文、纠错、前缀词等)原样保留引擎首位。"""
     rows = top_k(case, prior, k)
     if case.base_top not in {r.text for r in rows}:
         return [case.base_top]
 
     def fused(r):
         lp, n = lm[(case.id, r.text)]
-        return (lp if norm == "sum" else lp / n) + lam * getattr(r, prior)
+        return (lp if norm == "sum" else lp / n) + lam * getattr(r, prior) + (beta if r.text == case.base_top else 0.0)
 
     return [r.text for r in sorted(rows, key=fused, reverse=True)]
 

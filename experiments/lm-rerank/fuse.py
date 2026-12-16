@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lmr  # noqa: E402
 
 LAMS = [0, 0.02, 0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 5]
+BETAS = [0, 1, 2, 3, 5, 8, 13, 20, 40]
 KS = [5, 10, 20, 40]
 
 
@@ -29,7 +30,7 @@ def ceiling(cases):
 
 
 def run(cases, lm, cfg):
-    return lmr.evaluate(cases, {c.id: lmr.rerank(c, lm, cfg["lam"], cfg["norm"], cfg["prior"], cfg["k"]) for c in cases})
+    return lmr.evaluate(cases, {c.id: lmr.rerank(c, lm, cfg["lam"], cfg["norm"], cfg["prior"], cfg["k"], cfg.get("beta", 0)) for c in cases})
 
 
 def grid(cases, lms, write):
@@ -39,9 +40,10 @@ def grid(cases, lms, write):
             for prior in ("score", "plain"):
                 for k in KS:
                     for lam in LAMS:
-                        cfg = {"lm_tag": tag, "norm": norm, "prior": prior, "k": k, "lam": lam}
-                        r = run(cases, lm, cfg)
-                        results.append((r["top1"], r["top3"], cfg))
+                        for beta in BETAS:
+                            cfg = {"lm_tag": tag, "norm": norm, "prior": prior, "k": k, "lam": lam, "beta": beta}
+                            r = run(cases, lm, cfg)
+                            results.append((r["top1"], r["top3"], cfg))
     # 首位优先、其次前 3;同分保持枚举顺序(先出现者)
     results.sort(key=lambda x: (-x[0], -x[1]))
     n = len(cases)
