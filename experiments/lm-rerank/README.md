@@ -44,4 +44,27 @@
 |---|---|---|---|---|
 | 4 | 551.5 / 1556.1 | 228.0 | 491 | 3.17 |
 | 8 | 347.8 / 960.4 | 437.1 | 256 | 3.75 |
-RSS 增量约 730 MB(含 logits_all 缓冲约 148 MB,产品实现不需要)。
+RSS 增量约 730 MB(旧注"含 logits_all 缓冲约 148 MB"为未实测的上界,已被下文实测取代)。
+
+### 新跑(复核后,8 线程,2000 样本,timing.py 加了分阶段 RSS 与提示 p95/最大)
+`/tmp/lmr/out/timing-t8-v2.txt`:每键耗时 p50 347.0 / p95 949.1 / 最大 1967.6 ms(与上表 347.8 / 960.4 基本一致,保留上表);
+提示耗时 p50 20.3 / p95 21.6 / 最大 81.1 ms。
+
+### 常驻内存(实测,口径)
+口径:读 `/proc/self/status` 的 VmRSS;基线在读完 prefix.tsv 之后取(已含 `llama_cpp` 导入,246 MB);权重 mmap 计入 RSS;线程 8。
+旧报告里的"logits_all 缓冲约 148 MB"是按 `N_CTX × n_vocab × 4` 算的上界,未实测(scores 数组未初始化,只有写到的页才常驻),现已改为实测:
+
+| 配置 | 基线 | 载入后 | 首次提示后 | 结束 | 增量 |
+|---|---|---|---|---|---|
+| logits_all=True(打分路径,2000 例) | 246 | 907 | 912 | 976 | 730 MB |
+| logits_all=False 对照(`timing.py --no-logits`,50 例:载入 + 提示 + 各候选 eval,不算对数概率) | 246 | 907 | 909 | 913 | 667 MB |
+
+- 逐 token logits 缓冲实际只多占约 63 MB(976 对 913;两次例数不同,仅作量级),不是 148 MB。
+- 不含该缓冲的增量 667 MB,仍高于判定线 600 MB;载入后一步就到 907(权重 mmap 约 378 MB,其余约 280 MB 为 llama.cpp 的上下文、n_batch=256 的计算与输出缓冲等,未逐项拆分)。
+  判定时以 667 MB 为准,不能按"扣除 148 后约 580 MB"过线;产品实现能否压到 600 MB 内(如减小 n_batch、n_ctx)未验证。
+- 复现对照:`/tmp/lmr/venv/bin/python -I timing.py --cands /tmp/lmr/out/prefix.tsv --config config.json --threads 8 --no-logits`。
+
+### 折算的局限
+- r 里含 Python 分词、numpy 整词表 softmax(`score.py` `token_logprobs`)、`logits_all` 整词表 lm_head 等产品里不会有的开销,所以估计偏悲观。
+- r 随线程数变化(4 线程 3.17、8 线程 3.75):笔记本估计应选与所用线程档对应的 r;笔记本线程数超过 8 时用 8 线程的 r,并注明。
+- v 取的是 pp128 大批吞吐,而每键实际是几十 token 的小批;且 p95 时间与 p95 token 来自不同的边缘分布(并非同一批按键),所以只是近似。
