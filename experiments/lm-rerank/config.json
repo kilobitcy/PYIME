@@ -1,0 +1,8 @@
+{
+  "lm_tag": "qwen3-0.6b-base-say",
+  "norm": "sum",
+  "prior": "score",
+  "k": 20,
+  "lam": 0,
+  "beta": 2
+}
