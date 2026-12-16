@@ -100,6 +100,15 @@ pub enum Source {
     Typo,
 }
 
+/// 仅供评测(语言模型重排原型):吃满输入的候选及引擎得分。
+/// `score` 为排序分(整句含句中语法模型分),`plain` 为扣掉句中模型分的分;整段词两者相同,均为 `词分 - WORD_COST`。
+#[derive(Debug, Clone)]
+pub struct Scored {
+    pub cand: Candidate,
+    pub score: f64,
+    pub plain: f64,
+}
+
 impl Candidate {
     /// 选中本候选时顺带学习的模糊词。`typed` 为本候选消耗的拼音(`input[..consumed]`),
     /// 上文取 `context` 加句中该词之前文字的末尾 3 个字。
@@ -425,6 +434,33 @@ impl Engine {
         out
     }
 
+    /// 仅供评测:吃满整段输入的整段词与束内全部整句路径(不受 3+2+1 名额限制),按文字去重留高分,
+    /// 按 `score` 从高到低。不含英文、符号、纠错与前缀词;不影响 `candidates*`。
+    pub fn nbest(&self, input: &str, context: &str) -> Vec<Scored> {
+        let len = input.len();
+        let words = self.words(input, context);
+        let mut out: Vec<Scored> = words
+            .iter()
+            .filter(|w| w.start == 0 && w.end == len)
+            .map(|w| {
+                let s = w.score - WORD_COST;
+                let cand = Candidate { text: w.text.clone(), consumed: len, fuzzy: w.fuzzy, pairs: w.pairs, cuts: w.cuts.clone(), parts: Vec::new(), source: Source::Whole, fixed: None };
+                Scored { cand, score: s, plain: s }
+            })
+            .collect();
+        if words.iter().any(|w| w.end == len) {
+            let bigram = |ctx: &str, w: &str| self.gram_bonus(ctx, w);
+            let model = |ctx: &str, w: &str| self.model_bonus(ctx, w);
+            for (cand, score, _, plain) in sentence_paths(input, &words, len, &bigram, &model, usize::MAX) {
+                out.push(Scored { cand, score, plain });
+            }
+        }
+        out.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|s| seen.insert(s.cand.text.clone()));
+        out
+    }
+
     /// 收集从各可达位置出发的词与匹配的用户短语;有上文时首词加搭配分。
     fn words(&self, input: &str, context: &str) -> Vec<Word> {
         let mut words = Vec::new();
@@ -674,6 +710,23 @@ fn insert_english<'a>(out: &mut Vec<Candidate>, at: usize, input: &str, hits: im
 /// 返回 (候选, 得分, 是否精确, 扣掉句中语法模型分后的得分)。
 /// 相邻两词之间若是抢音切分(见 `pinyin::steals`),另扣 `SPLIT_PENALTY` 及后一词的个人学习加分。
 fn sentences(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str, &str) -> f64, model: &dyn Fn(&str, &str) -> f64) -> Vec<(Candidate, f64, bool, f64)> {
+    let out = sentence_paths(input, words, far, bigram, model, BEAM);
+    // 三档:精确 / 仅模糊 / 含残缺音节;各档按得分,取 3+2+1 条,免得被前一档的噪声挤掉
+    let class = |s: &(Candidate, f64, bool, f64)| if s.2 { 0 } else if s.0.fuzzy > 0 { 1 } else { 2 };
+    let mut picked = Vec::new();
+    for (c, quota) in [(0, SENTENCES), (1, 2), (2, 1)] {
+        picked.extend(out.iter().filter(|s| class(s) == c).take(quota).cloned());
+    }
+    // 名额分完后,精确与模糊整句按得分合排(精确另加 SENTENCE_EXACT_MARGIN),残缺档仍垫底:
+    // 模糊惩罚已计入得分,再按档整体置后会让 亲是靠 这类精确拼凑压过 请思考
+    let key = |s: &(Candidate, f64, bool, f64)| s.1 + if class(s) == 0 { SENTENCE_EXACT_MARGIN } else { 0.0 };
+    picked.sort_by(|a, b| (class(a) == 2).cmp(&(class(b) == 2)).then(key(b).total_cmp(&key(a))));
+    picked
+}
+
+/// 束搜索到达 `far` 的整句路径:拆成 ≥2 个词、按文字去重、得分从高到低,至多 `limit` 条。
+/// 返回值各项同 `sentences`。
+fn sentence_paths(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str, &str) -> f64, model: &dyn Fn(&str, &str) -> f64, limit: usize) -> Vec<(Candidate, f64, bool, f64)> {
     // best[pos] = 到达 pos 的前 BEAM 条路径:(得分, 词下标, 前驱位置上的名次, 路径末尾几个字)
     let mut best: Vec<Vec<(f64, usize, usize, String, bool)>> = vec![Vec::new(); far + 1];
     let mut order: Vec<usize> = (0..words.len()).filter(|&i| words[i].end <= far).collect();
@@ -720,7 +773,7 @@ fn sentences(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str, &str
         }
         path.reverse();
         let text: String = path.iter().map(|w| w.text.as_str()).collect();
-        if path.len() >= 2 && out.len() < BEAM && !out.iter().any(|c| c.0.text == text) {
+        if path.len() >= 2 && out.len() < limit && !out.iter().any(|c| c.0.text == text) {
             // 沿路径按搜索时同样的上文(前文末 3 字)重算语法模型分
             let mut ctx = tail(&path[0].text);
             let mut gram = 0.0;
@@ -734,17 +787,7 @@ fn sentences(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str, &str
             }, best[far][r].0, !best[far][r].4, best[far][r].0 - gram));
         }
     }
-    // 三档:精确 / 仅模糊 / 含残缺音节;各档按得分,取 3+2+1 条,免得被前一档的噪声挤掉
-    let class = |s: &(Candidate, f64, bool, f64)| if s.2 { 0 } else if s.0.fuzzy > 0 { 1 } else { 2 };
-    let mut picked = Vec::new();
-    for (c, quota) in [(0, SENTENCES), (1, 2), (2, 1)] {
-        picked.extend(out.iter().filter(|s| class(s) == c).take(quota).cloned());
-    }
-    // 名额分完后,精确与模糊整句按得分合排(精确另加 SENTENCE_EXACT_MARGIN),残缺档仍垫底:
-    // 模糊惩罚已计入得分,再按档整体置后会让 亲是靠 这类精确拼凑压过 请思考
-    let key = |s: &(Candidate, f64, bool, f64)| s.1 + if class(s) == 0 { SENTENCE_EXACT_MARGIN } else { 0.0 };
-    picked.sort_by(|a, b| (class(a) == 2).cmp(&(class(b) == 2)).then(key(b).total_cmp(&key(a))));
-    picked
+    out
 }
 
 /// 取末尾 3 个字作为下一词的上文。
@@ -1450,5 +1493,30 @@ mod tests {
     fn 超长输入不纠() {
         let e = typo_engine(&[("ke", "科", 8000), ("ji", "技", 8000), ("ba", "吧", 8000), ("tui jian ke ji ba", "推荐科技吧", 50000)]);
         assert!(!has_typo(&e, "tuojiankejiba")); // 13 个字母 > TYPO_MAX_LEN
+    }
+
+    #[test]
+    fn nbest覆盖现有吃满候选且不受整句名额限制() {
+        let e = engine(&[
+            ("yi", "一", 50_000), ("yi", "以", 40_000), ("yi", "已", 30_000), ("yi", "意", 20_000),
+            ("ge", "个", 50_000), ("ge", "各", 40_000), ("ge", "歌", 30_000), ("ge", "格", 20_000),
+            ("yi ge", "一个", 60_000),
+        ]);
+        let all = e.nbest("yige", "");
+        let texts: Vec<&str> = all.iter().map(|s| s.cand.text.as_str()).collect();
+        for c in e.candidates("yige").iter().filter(|c| c.consumed == 4 && matches!(c.source, Source::Whole | Source::Sentence)) {
+            assert!(texts.contains(&c.text.as_str()), "{} 不在 nbest", c.text);
+        }
+        // 4×4 种整句,现有候选只出 3+2+1 条整句;nbest 应给出束内全部(精确束宽 12)
+        let sents = all.iter().filter(|s| s.cand.source == Source::Sentence).count();
+        assert!(sents > SENTENCES + 3, "整句只有 {sents} 条");
+        assert!(all.iter().all(|s| s.cand.consumed == 4), "混进了没吃满的候选");
+        assert!(all.windows(2).all(|w| w[0].score >= w[1].score), "未按得分排序");
+        let mut uniq = texts.clone();
+        uniq.sort_unstable();
+        uniq.dedup();
+        assert_eq!(uniq.len(), texts.len(), "文字重复");
+        let whole = all.iter().find(|s| s.cand.text == "一个").unwrap();
+        assert_eq!(whole.score, whole.plain, "整段词的两种得分应相同");
     }
 }
