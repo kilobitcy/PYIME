@@ -1,0 +1,120 @@
+//! Chime 外部评测集(tyrchen/chime 提交 9972eed 的 benchmarks/dev_suite.tsv,MIT OR Apache-2.0,不进仓库)。
+//! git clone https://github.com/tyrchen/chime /tmp/chime && git -C /tmp/chime checkout 9972eed
+//! CHIME_TSV=/tmp/chime/benchmarks/dev_suite.tsv PYIME_DICT=$PWD/installer/pyime.dict [PYIME_GRAM=$PWD/installer/pyime.gram] \
+//!   cargo test -q -p pyime-engine --release --test chime_bench -- --ignored --nocapture
+//! `PYIME_RANKS_OUT=文件` 存逐例名次,`PYIME_RANKS_BASE=文件` 与之比对;键为 (类别, 上文, 拼音, 期望)。
+//! 只作诊断与前后对照,不按个别用例给词库、符号表打补丁。
+use std::collections::BTreeMap;
+
+use pyime_engine::dict::Dict;
+use pyime_engine::engine::Engine;
+use pyime_engine::fuzzy::FuzzyConfig;
+
+/// 一条用例:类别、上文、拼音、期望(`|` 分隔的备选,命中任一即算对)。
+struct Case {
+    cat: String,
+    ctx: String,
+    keys: String,
+    want: Vec<String>,
+}
+
+/// 解析 TSV:`category scheme app left_ctx keys expected [备注]`,`#` 开头为注释,只取 scheme == full。
+fn parse(tsv: &str) -> Vec<Case> {
+    tsv.lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('\t').collect();
+            (f.len() >= 6 && f[1] == "full").then(|| Case {
+                cat: f[0].to_string(),
+                ctx: f[3].to_string(),
+                keys: f[4].to_string(),
+                want: f[5].split('|').map(str::to_string).collect(),
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn 解析只取全拼并拆备选() {
+    let t = "# category\tscheme\tapp\tleft_ctx\tkeys\texpected\n\
+             a\tfull\tapp\t\tzuozhe\t作者|坐着\n\
+             b\txiaohe\tapp\t\tzz\t作者\n\
+             c\tfull\tapp\t我们\tzou\t走\t备注\n";
+    let v = parse(t);
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[0].want, ["作者", "坐着"]);
+    assert_eq!((v[1].cat.as_str(), v[1].ctx.as_str(), v[1].keys.as_str()), ("c", "我们", "zou"));
+}
+/// 逐条列出未进首位用例的类别。
+const DETAIL: &[&str] = &["fuzzy_pinyin", "motor_typos", "hiatus_segmentation"];
+
+#[test]
+#[ignore]
+fn chime评测集() {
+    let tsv = std::env::var("CHIME_TSV").expect("需设置 CHIME_TSV=…/chime/benchmarks/dev_suite.tsv(见文件头注释)");
+    let dict = std::env::var("PYIME_DICT").expect("需设置 PYIME_DICT");
+    let mut engine = Engine::new(Dict::from_bytes(std::fs::read(dict).unwrap()).unwrap(), FuzzyConfig::default());
+    if let Ok(g) = std::env::var("PYIME_GRAM") {
+        engine.set_gram(pyime_engine::gram::Gram::from_bytes(std::fs::read(g).unwrap()).unwrap());
+    }
+    let cases = parse(&std::fs::read_to_string(tsv).unwrap());
+    // 类别 → (用例数, 首位, 前 3, 未召回)
+    let mut stats: BTreeMap<&str, (usize, usize, usize, usize)> = BTreeMap::new();
+    let mut detail = Vec::new();
+    let mut ranks = String::new();
+    for c in &cases {
+        let cands = engine.candidates_after(&c.keys, &c.ctx);
+        // 名次从 1 起,取备选中最靠前者;None 为未召回(不在返回的至多 60 个候选里)
+        let rank = cands.iter().position(|x| c.want.iter().any(|w| *w == x.text)).map(|i| i + 1);
+        let s = stats.entry(&c.cat).or_default();
+        s.0 += 1;
+        s.1 += (rank == Some(1)) as usize;
+        s.2 += rank.is_some_and(|r| r <= 3) as usize;
+        s.3 += rank.is_none() as usize;
+        if rank != Some(1) && DETAIL.contains(&c.cat.as_str()) {
+            let top = cands.first().map_or("", |x| x.text.as_str());
+            detail.push(format!("  [{}] {} 上文「{}」→ {}: 名次 {rank:?},首位 {top}", c.cat, c.keys, c.ctx, c.want.join("|")));
+        }
+        ranks += &format!("{}\t{}\t{}\t{}\t{}\n", c.cat, c.ctx, c.keys, c.want.join("|"), rank.unwrap_or(0));
+    }
+    let mut total = (0, 0, 0, 0);
+    println!("类别                          用例  首位  前3  未召回");
+    for (cat, s) in &stats {
+        println!("{cat:<28} {:>5} {:>5} {:>5} {:>6}", s.0, s.1, s.2, s.3);
+        total = (total.0 + s.0, total.1 + s.1, total.2 + s.2, total.3 + s.3);
+    }
+    println!("{:<28} {:>5} {:>5} {:>5} {:>6}", "合计", total.0, total.1, total.2, total.3);
+    println!("未进首位(仅 {}):\n{}", DETAIL.join("、"), detail.join("\n"));
+    if let Ok(base) = std::env::var("PYIME_RANKS_BASE") {
+        diff(&std::fs::read_to_string(base).unwrap(), &ranks);
+    }
+    if let Ok(out) = std::env::var("PYIME_RANKS_OUT") {
+        std::fs::write(out, &ranks).unwrap();
+    }
+}
+
+/// 逐例比对两次运行的名次,键为 (类别, 上文, 拼音, 期望);输出格式同 regression.rs。
+fn diff(base: &str, now: &str) {
+    let key = |l: &str| -> Option<((String, String, String, String), usize)> {
+        let f: Vec<&str> = l.split('\t').collect();
+        Some(((f.first()?.to_string(), f.get(1)?.to_string(), f.get(2)?.to_string(), f.get(3)?.to_string()), f.get(4)?.parse().ok()?))
+    };
+    let old: BTreeMap<_, _> = base.lines().filter_map(key).collect();
+    let (mut saved, mut broken, mut moved) = (Vec::new(), Vec::new(), Vec::new());
+    for (k, r) in now.lines().filter_map(key) {
+        let Some(&o) = old.get(&k) else { continue };
+        let line = format!("  [{}] {} 上文「{}」→ {}: {o} → {r}", k.0, k.2, k.1, k.3);
+        match (o == 1, r == 1) {
+            (false, true) => saved.push(line),
+            (true, false) => broken.push(line),
+            _ if o != r => moved.push(line),
+            _ => {}
+        }
+    }
+    println!("与基线比对(名次 0 = 未召回):救回首位 {},跌出首位 {},其余变化 {}", saved.len(), broken.len(), moved.len());
+    for (title, v) in [("救回首位", &saved), ("跌出首位", &broken), ("其余变化", &moved)] {
+        if !v.is_empty() {
+            println!("{title}:\n{}", v.join("\n"));
+        }
+    }
+}
