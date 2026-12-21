@@ -5,7 +5,7 @@ use crate::gram::Gram;
 use crate::fuzzy::{partial, spellings_at, variants, FuzzyConfig};
 use crate::pinyin::{is_syllable, steals};
 use crate::symbol::Symbols;
-use crate::typo::edits;
+use crate::typo::{edits, shared_n};
 use crate::user::UserModel;
 
 /// 多字词每次模糊替换的惩罚(自然对数域,约等于词频缩小 e^2.5 ≈ 12 倍)。
@@ -58,7 +58,7 @@ const TYPO_PENALTY: f64 = 5.0;
 const TYPO_MAX: usize = 2;
 /// 触发纠错的输入长度范围(字节)。
 const TYPO_MIN_LEN: usize = 4;
-const TYPO_MAX_LEN: usize = 12;
+const TYPO_MAX_LEN: usize = 16;
 /// 原串切不成音节时纠错的输入长度上限(字节):只有能切开的变体才算候选,开销可控。
 const TYPO_UNSEGMENTED_MAX_LEN: usize = 24;
 /// 原串切不成音节时,纠错候选每字平均得分须不低于此值。真实词典上:中文支持 -2.9、推荐 -2.4、推荐可 -4.0;
@@ -550,7 +550,7 @@ impl Engine {
         (out, best_sentence)
     }
 
-    /// 按键纠错:输入没有精确整段词、末尾不是残缺音节、长度在范围内时,对"只改一处"的变体收吃满整段的完整词;
+    /// 按键纠错:输入没有精确整段词、末尾不是残缺音节、长度在范围内时,对"只改一处"或共用 n 的变体收吃满整段的完整词;
     /// 得分(整段词口径再减 `TYPO_PENALTY`)须高于现有最佳整段词与最佳整句,至多 `TYPO_MAX` 个,跳过已在 `existing` 中的。
     fn typo(&self, input: &str, words: &[Word], best_sentence: Option<f64>, existing: &[Candidate]) -> Vec<Candidate> {
         let len = input.len();
@@ -564,7 +564,8 @@ impl Engine {
         }
         let bar = whole.iter().map(|w| w.score - WORD_COST).chain(best_sentence).fold(f64::MIN, f64::max);
         let mut found: Vec<(f64, Word, String)> = Vec::new();
-        for fixed in edits(input) {
+        // 只改一处的变体之外,再试共用 n(xinian→xinnian);两者不会重复(edits 不补 n),同文字由下方去重
+        for fixed in edits(input).into_iter().chain(shared_n(input)) {
             // 切不成完整音节的变体直接跳过;其余只沿能切到末尾的分支收吃满整段的词
             let tail = self.tails(&fixed);
             if !tail[0] {
@@ -1506,10 +1507,54 @@ mod tests {
         assert_eq!(e.cover_name("vvv", ""), "None");
     }
 
+    fn long_engine() -> Engine {
+        typo_engine(&[
+            ("ke", "科", 8000),
+            ("ji", "技", 8000),
+            ("ba", "吧", 8000),
+            ("tui jian ke ji ba", "推荐科技吧", 50000),
+            ("tui jian ke ji ba ke ji", "推荐科技吧科技", 50000),
+        ])
+    }
+
+    #[test]
+    fn 十三到十六键能纠() {
+        let c = long_engine().candidates("tuojiankejiba"); // 13 个字母
+        assert!(c.iter().any(|c| c.text == "推荐科技吧" && c.source == Source::Typo));
+    }
+
     #[test]
     fn 超长输入不纠() {
-        let e = typo_engine(&[("ke", "科", 8000), ("ji", "技", 8000), ("ba", "吧", 8000), ("tui jian ke ji ba", "推荐科技吧", 50000)]);
-        assert!(!has_typo(&e, "tuojiankejiba")); // 13 个字母 > TYPO_MAX_LEN
+        assert!(!has_typo(&long_engine(), "tuojiankejibakeji")); // 17 个字母 > TYPO_MAX_LEN
+    }
+
+    fn xinian_engine(extra: &[(&str, &str, u32)]) -> Engine {
+        let mut v = vec![("xi", "系", 8000), ("nian", "年", 8000), ("xin nian", "新年", 5_000_000)];
+        v.extend_from_slice(extra);
+        engine(&v)
+    }
+
+    #[test]
+    fn 共用n纠错排第二_带纠正后拼音() {
+        let c = xinian_engine(&[]).candidates("xinian");
+        assert_eq!(c[0].text, "系年");
+        assert_eq!((c[1].text.as_str(), c[1].source, c[1].fixed.as_deref()), ("新年", Source::Typo, Some("xinnian")));
+    }
+
+    #[test]
+    fn 共用n与普通纠错同按得分排在第二位起() {
+        // 新年(共用 n)得分高于 续年(u/i 相邻替换),两者都在首位之后
+        let c = xinian_engine(&[("xu nian", "续年", 500_000)]).candidates("xinian");
+        assert_eq!(c[0].text, "系年");
+        assert_eq!((c[1].text.as_str(), c[1].fixed.as_deref()), ("新年", Some("xinnian")));
+        assert_eq!((c[2].text.as_str(), c[2].fixed.as_deref()), ("续年", Some("xunian")));
+    }
+
+    #[test]
+    fn 开关关闭时不出共用n() {
+        let mut e = xinian_engine(&[]);
+        e.set_fuzzy(FuzzyConfig { typo: false, ..FuzzyConfig::default() });
+        assert!(!has_typo(&e, "xinian"));
     }
 
     #[test]

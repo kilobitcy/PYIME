@@ -1,4 +1,4 @@
-//! 按键纠错:把输入只改一处(相邻键替换、删一个字母、相邻互换、补一个常漏的字母),供整段词兜底查询。
+//! 按键纠错:把输入只改一处(相邻键替换、删一个字母、相邻互换、补一个常漏的字母),另有共用 n(在 n 后补一个 n),供整段词兜底查询。
 
 /// QWERTY 相邻键:同排左右、上下排斜邻。
 fn neighbors(c: u8) -> &'static [u8] {
@@ -74,6 +74,23 @@ pub fn edits(input: &str) -> Vec<String> {
         .collect()
 }
 
+/// 共用 n:在某个 n 后再补一个 n(xinian→xinnian,前一音节的韵尾 n 与后一音节的声母 n 只打了一个)。
+/// 去重,不含原串;输入为空或含小写字母以外的字符时返回空。
+pub fn shared_n(input: &str) -> Vec<String> {
+    let s = input.as_bytes();
+    if s.is_empty() || !s.iter().all(u8::is_ascii_lowercase) {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for i in (0..s.len()).filter(|&i| s[i] == b'n') {
+        let v = format!("{}n{}", &input[..=i], &input[i + 1..]);
+        if !out.contains(&v) {
+            out.push(v);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +123,22 @@ mod tests {
     fn 非小写字母输入返回空() {
         assert!(edits("ni'hao").is_empty());
         assert!(edits("").is_empty());
+    }
+
+    #[test]
+    fn 共用n在每个n后补一个n() {
+        assert!(shared_n("xinian").contains(&"xinnian".to_string()));
+        assert!(shared_n("chunuanhuakai").contains(&"chunnuanhuakai".to_string()));
+        let v = shared_n("jianankunku");
+        assert!(v.contains(&"jiannankunku".to_string()));
+        assert!(!v.iter().any(|e| e == "jianankunku"));
+        let mut u = v.clone();
+        u.sort();
+        u.dedup();
+        assert_eq!(u.len(), v.len());
+        assert_eq!(shared_n("nan"), ["nnan", "nann"]);
+        assert_eq!(shared_n("nnan"), ["nnnan", "nnann"]); // 连续两个 n 后补出的同一串只留一个
+        assert!(shared_n("abc").is_empty());
+        assert!(shared_n("ni'an").is_empty());
     }
 }
