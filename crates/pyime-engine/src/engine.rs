@@ -1507,7 +1507,7 @@ mod tests {
         for c in e.candidates("yige").iter().filter(|c| c.consumed == 4 && matches!(c.source, Source::Whole | Source::Sentence)) {
             assert!(texts.contains(&c.text.as_str()), "{} 不在 nbest", c.text);
         }
-        // 4×4 种整句,现有候选只出 3+2+1 条整句;nbest 应给出束内全部(精确束宽 12)
+        // 4×4 种整句,现有候选只出 3+2+1 条整句;nbest 应给出束内全部(受束宽限:精确 12 + 其余 8)
         let sents = all.iter().filter(|s| s.cand.source == Source::Sentence).count();
         assert!(sents > SENTENCES + 3, "整句只有 {sents} 条");
         assert!(all.iter().all(|s| s.cand.consumed == 4), "混进了没吃满的候选");
