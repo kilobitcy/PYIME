@@ -461,6 +461,15 @@ impl Engine {
         out
     }
 
+    /// 仅供评测:输入的切分情况("None" / "Partial" / "Exact",同私有的 `cover`)。
+    pub fn cover_name(&self, input: &str, context: &str) -> &'static str {
+        match cover(&self.words(input, context), input.len()) {
+            Cover::None => "None",
+            Cover::Partial => "Partial",
+            Cover::Exact => "Exact",
+        }
+    }
+
     /// 收集从各可达位置出发的词与匹配的用户短语;有上文时首词加搭配分。
     fn words(&self, input: &str, context: &str) -> Vec<Word> {
         let mut words = Vec::new();
@@ -1487,6 +1496,14 @@ mod tests {
         // tuijain 切不成完整音节,对调 ai 得 tuijian
         let c = engine(&[("tui", "推", 8000), ("tui jian", "推荐", 500_000)]).candidates("tuijain");
         assert_eq!((c[0].text.as_str(), c[0].fixed.as_deref()), ("推荐", Some("tuijian")));
+    }
+
+    #[test]
+    fn cover_name按切分情况() {
+        let e = typo_engine(&[]);
+        assert_eq!(e.cover_name("tuojian", ""), "Exact");
+        assert_eq!(e.cover_name("tuoj", ""), "Partial");
+        assert_eq!(e.cover_name("vvv", ""), "None");
     }
 
     #[test]

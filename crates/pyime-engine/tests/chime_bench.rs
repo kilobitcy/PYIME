@@ -6,6 +6,9 @@
 //! 只作诊断与前后对照,不按个别用例给词库、符号表打补丁。
 //! `PYIME_CANDS_OUT=文件` 导出每例吃满输入的 N-best 候选长表(语言模型重排原型用);
 //! 再设 `PYIME_CANDS_PREFIXES=1` 时改为导出每例拼音的各个前缀(cat=prefix,测每键延迟用)。
+//! `PYIME_TYPO_EVAL=1` 做按键纠错评估:逐前缀统计首位为纠错候选的中间前缀(不含整串)数(`PYIME_TYPO_TOP_OUT=文件` 导出清单)、
+//! `*motor_typos` 中 ≤16 键的用例按原串切分情况分桶的首位/前 3/未召回、逐前缀每键耗时 p95 与 13–16 键可切开前缀的最大耗时;
+//! `PYIME_TYPO_EVAL=bucket` 只做分桶(留出集用例多,跳过逐前缀)。
 mod common;
 
 use std::collections::BTreeMap;
@@ -129,6 +132,59 @@ fn chime评测集() {
     }
     if let Some(p) = cands_out {
         std::fs::write(p, &dump).unwrap();
+    }
+    if let Ok(mode) = std::env::var("PYIME_TYPO_EVAL") {
+        typo_eval(&engine, &cases, mode != "bucket");
+    }
+}
+
+/// 按键纠错评估,见文件头注释。`prefixes` 为 false 时只做分桶。
+fn typo_eval(engine: &Engine, cases: &[Case], prefixes: bool) {
+    use pyime_engine::engine::Source;
+    // 切分情况 → (用例数, 首位, 前 3, 未召回)
+    let mut buckets: BTreeMap<&str, (usize, usize, usize, usize)> = BTreeMap::new();
+    for c in cases.iter().filter(|c| c.cat.ends_with("motor_typos") && c.keys.len() <= 16) {
+        let cands = engine.candidates_after(&c.keys, &c.ctx);
+        let rank = cands.iter().position(|x| c.want.contains(&x.text)).map(|i| i + 1);
+        let b = buckets.entry(engine.cover_name(&c.keys, &c.ctx)).or_default();
+        b.0 += 1;
+        b.1 += (rank == Some(1)) as usize;
+        b.2 += rank.is_some_and(|r| r <= 3) as usize;
+        b.3 += rank.is_none() as usize;
+    }
+    println!("纠错评估 motor(≤16 键)按原串切分分桶:   用例  首位  前3  未召回");
+    for (k, b) in &buckets {
+        println!("  {k:<8} {:>5} {:>5} {:>5} {:>6}", b.0, b.1, b.2, b.3);
+    }
+    if !prefixes {
+        return;
+    }
+    let (mut n, mut typo_top, mut list) = (0usize, 0usize, String::new());
+    let (mut times, mut long_max) = (Vec::new(), 0f64);
+    for c in cases {
+        for end in c.keys.char_indices().map(|(i, ch)| i + ch.len_utf8()) {
+            let keys = &c.keys[..end];
+            let t0 = std::time::Instant::now();
+            let cands = engine.candidates_after(keys, &c.ctx);
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            n += 1;
+            times.push(ms);
+            if (13..=16).contains(&keys.len()) && engine.cover_name(keys, &c.ctx) == "Exact" {
+                long_max = long_max.max(ms);
+            }
+            // 只计中间态(不含整串):整串上纠错排首位是本意,中间前缀上排首位才是打字途中的误伤
+            if let Some(top) = cands.first().filter(|x| end < c.keys.len() && x.source == Source::Typo) {
+                typo_top += 1;
+                list += &format!("{}\t{}\t{}\t{}\n", c.cat, c.ctx, keys, top.text);
+            }
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    let p95 = times.get(((n as f64 * 0.95).ceil() as usize).saturating_sub(1)).copied().unwrap_or(0.0);
+    println!("纠错评估 前缀 {n},中间前缀首位为纠错 {typo_top}");
+    println!("纠错评估 每键耗时 p95 {p95:.2} ms,13–16 键可切开前缀最大 {long_max:.2} ms");
+    if let Ok(p) = std::env::var("PYIME_TYPO_TOP_OUT") {
+        std::fs::write(p, &list).unwrap();
     }
 }
 
