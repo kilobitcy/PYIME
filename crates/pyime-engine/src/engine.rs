@@ -410,7 +410,7 @@ impl Engine {
     /// 同 `candidates`,`context` 是光标前已上屏的文字,用于首词的搭配加分。
     pub fn candidates_after(&self, input: &str, context: &str) -> Vec<Candidate> {
         let words = self.words(input, context);
-        let (mut out, best_sentence) = self.assemble(input, &words);
+        let (mut out, _, plain_sentence) = self.assemble(input, &words);
         if cover(&words, input.len()) == Cover::None {
             // 切不成音节(zhogn 打反了字母):纠正后的整句/整段词放最前;英文随后仍插在它前面
             for (i, c) in self.typo_unsegmented(input, context).into_iter().enumerate() {
@@ -418,7 +418,7 @@ impl Engine {
             }
         } else if !out.is_empty() {
             // 按键纠错候选插在第 2 位起;原本没有候选时不插,保持空格原样上屏字母
-            let fixes = self.typo(input, &words, best_sentence, &out);
+            let fixes = self.typo(input, &words, plain_sentence, &out);
             for (i, c) in fixes.into_iter().enumerate() {
                 out.insert(1 + i, c);
             }
@@ -451,7 +451,7 @@ impl Engine {
         if words.iter().any(|w| w.end == len) {
             let bigram = |ctx: &str, w: &str| self.gram_bonus(ctx, w);
             let model = |ctx: &str, w: &str| self.model_bonus(ctx, w);
-            for (cand, score, _, plain) in sentence_paths(input, &words, len, &bigram, &model, usize::MAX) {
+            for (cand, score, _, plain, _) in sentence_paths(input, &words, len, &bigram, &model, usize::MAX) {
                 out.push(Scored { cand, score, plain });
             }
         }
@@ -511,8 +511,8 @@ impl Engine {
         words
     }
 
-    fn assemble(&self, input: &str, words: &[Word]) -> (Vec<Candidate>, Option<f64>) {
-        let Some(far) = words.iter().map(|w| w.end).max() else { return (Vec::new(), None) };
+    fn assemble(&self, input: &str, words: &[Word]) -> (Vec<Candidate>, Option<f64>, Option<f64>) {
+        let Some(far) = words.iter().map(|w| w.end).max() else { return (Vec::new(), None, None) };
         let bigram = |ctx: &str, w: &str| self.gram_bonus(ctx, w);
         let model = |ctx: &str, w: &str| self.model_bonus(ctx, w);
         let scored = sentences(input, words, far, &bigram, &model);
@@ -520,6 +520,8 @@ impl Engine {
         // 带模型分比会让整句凭每个词边界白拿的搭配分压过整段词与纠错(shenmr 的 什么 被 什么人 挤掉)
         // 供按键纠错比分:所有整句里的最高分
         let best_sentence = scored.iter().map(|s| s.3).reduce(f64::max);
+        // 整段纠错的门槛另扣个人加分:纠错词按词典口径得分,单独学过的字凭个人加分抬高整句会把它挡掉
+        let plain_sentence = scored.iter().map(|s| s.3 - s.4).reduce(f64::max);
         // 学过的模糊词只影响整句之间的分档(.2);置前只看第一条真正无模糊的精确整句的得分,
         // 免得学过模糊词的整句占首位后,精确整句不再参与判断、低频整段模糊词反被顶到第一
         let top_sentence = scored.iter().find(|s| s.2 && s.0.fuzzy == 0).map(|s| s.3);
@@ -547,12 +549,12 @@ impl Engine {
                 out.push(c);
             }
         }
-        (out, best_sentence)
+        (out, best_sentence, plain_sentence)
     }
 
     /// 按键纠错:输入没有精确整段词、末尾不是残缺音节、长度在范围内时,对"只改一处"或共用 n 的变体收吃满整段的完整词;
-    /// 得分(整段词口径再减 `TYPO_PENALTY`)须高于现有最佳整段词与最佳整句,至多 `TYPO_MAX` 个,跳过已在 `existing` 中的。
-    fn typo(&self, input: &str, words: &[Word], best_sentence: Option<f64>, existing: &[Candidate]) -> Vec<Candidate> {
+    /// 得分(整段词口径再减 `TYPO_PENALTY`)须高于现有最佳整段词与最佳整句(两者都不计个人加分),至多 `TYPO_MAX` 个,跳过已在 `existing` 中的。
+    fn typo(&self, input: &str, words: &[Word], plain_sentence: Option<f64>, existing: &[Candidate]) -> Vec<Candidate> {
         let len = input.len();
         // 只纠能完整切成音节的输入:残缺(tuij)和切不全的串(mark、fable 这类英文)都不纠
         if !self.cfg.typo || !(TYPO_MIN_LEN..=TYPO_MAX_LEN).contains(&len) || cover(words, len) != Cover::Exact {
@@ -562,7 +564,7 @@ impl Engine {
         if whole.iter().any(|w| w.fuzzy == 0) {
             return Vec::new();
         }
-        let bar = whole.iter().map(|w| w.score - WORD_COST).chain(best_sentence).fold(f64::MIN, f64::max);
+        let bar = whole.iter().map(|w| w.score - w.bonus - WORD_COST).chain(plain_sentence).fold(f64::MIN, f64::max);
         let mut found: Vec<(f64, Word, String)> = Vec::new();
         // 只改一处的变体之外,再试共用 n(xinian→xinnian);两者不会重复(edits 不补 n),同文字由下方去重
         for fixed in edits(input).into_iter().chain(shared_n(input)) {
@@ -608,7 +610,7 @@ impl Engine {
                 continue;
             }
             let words = self.words(&fixed, context);
-            let (cands, best_sentence) = self.assemble(&fixed, &words);
+            let (cands, best_sentence, _) = self.assemble(&fixed, &words);
             let Some(top) = cands.into_iter().find(|c| c.consumed == fixed.len()) else { continue };
             let whole = words.iter().filter(|w| w.start == 0 && w.end == fixed.len()).map(|w| w.score - WORD_COST);
             let score = whole.chain(best_sentence).fold(f64::MIN, f64::max);
@@ -717,26 +719,26 @@ fn insert_english<'a>(out: &mut Vec<Candidate>, at: usize, input: &str, hits: im
 
 /// 在 [0, far] 上做束搜索 Viterbi,返回至多 `SENTENCES` 条拆成 ≥2 个词的整句(得分从高到低)。
 /// `bigram(上文, 词)` 给相邻词的搭配加分,`model` 是其中来自语法模型的部分;
-/// 返回 (候选, 得分, 是否精确, 扣掉句中语法模型分后的得分)。
+/// 返回 (候选, 得分, 是否精确, 扣掉句中语法模型分后的得分, 其中的个人加分:封顶后的学习加分与个人搭配)。
 /// 相邻两词之间若是抢音切分(见 `pinyin::steals`),另扣 `SPLIT_PENALTY` 及后一词的个人学习加分。
-fn sentences(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str, &str) -> f64, model: &dyn Fn(&str, &str) -> f64) -> Vec<(Candidate, f64, bool, f64)> {
+fn sentences(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str, &str) -> f64, model: &dyn Fn(&str, &str) -> f64) -> Vec<(Candidate, f64, bool, f64, f64)> {
     let out = sentence_paths(input, words, far, bigram, model, BEAM);
     // 三档:精确 / 仅模糊 / 含残缺音节;各档按得分,取 3+2+1 条,免得被前一档的噪声挤掉
-    let class = |s: &(Candidate, f64, bool, f64)| if s.2 { 0 } else if s.0.fuzzy > 0 { 1 } else { 2 };
+    let class = |s: &(Candidate, f64, bool, f64, f64)| if s.2 { 0 } else if s.0.fuzzy > 0 { 1 } else { 2 };
     let mut picked = Vec::new();
     for (c, quota) in [(0, SENTENCES), (1, 2), (2, 1)] {
         picked.extend(out.iter().filter(|s| class(s) == c).take(quota).cloned());
     }
     // 名额分完后,精确与模糊整句按得分合排(精确另加 SENTENCE_EXACT_MARGIN),残缺档仍垫底:
     // 模糊惩罚已计入得分,再按档整体置后会让 亲是靠 这类精确拼凑压过 请思考
-    let key = |s: &(Candidate, f64, bool, f64)| s.1 + if class(s) == 0 { SENTENCE_EXACT_MARGIN } else { 0.0 };
+    let key = |s: &(Candidate, f64, bool, f64, f64)| s.1 + if class(s) == 0 { SENTENCE_EXACT_MARGIN } else { 0.0 };
     picked.sort_by(|a, b| (class(a) == 2).cmp(&(class(b) == 2)).then(key(b).total_cmp(&key(a))));
     picked
 }
 
 /// 束搜索到达 `far` 的整句路径:拆成 ≥2 个词、按文字去重、得分从高到低,至多 `limit` 条。
 /// 返回值各项同 `sentences`。
-fn sentence_paths(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str, &str) -> f64, model: &dyn Fn(&str, &str) -> f64, limit: usize) -> Vec<(Candidate, f64, bool, f64)> {
+fn sentence_paths(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str, &str) -> f64, model: &dyn Fn(&str, &str) -> f64, limit: usize) -> Vec<(Candidate, f64, bool, f64, f64)> {
     // best[pos] = 到达 pos 的前 BEAM 条路径:(得分, 词下标, 前驱位置上的名次, 路径末尾几个字)
     let mut best: Vec<Vec<(f64, usize, usize, String, bool)>> = vec![Vec::new(); far + 1];
     let mut order: Vec<usize> = (0..words.len()).filter(|&i| words[i].end <= far).collect();
@@ -765,7 +767,7 @@ fn sentence_paths(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str,
         exact.sort_by(|a, b| b.0.total_cmp(&a.0));
         best[w.end] = exact;
     }
-    let mut out: Vec<(Candidate, f64, bool, f64)> = Vec::new();
+    let mut out: Vec<(Candidate, f64, bool, f64, f64)> = Vec::new();
     for r in 0..best[far].len() {
         let (mut pos, mut rank) = (far, r);
         let (mut path, mut fuzzy, mut pairs, mut cuts) = (Vec::new(), 0u8, 0u16, Vec::new());
@@ -787,14 +789,22 @@ fn sentence_paths(input: &str, words: &[Word], far: usize, bigram: &dyn Fn(&str,
             // 沿路径按搜索时同样的上文(前文末 3 字)重算语法模型分
             let mut ctx = tail(&path[0].text);
             let mut gram = 0.0;
-            for w in &path[1..] {
-                gram += model(&ctx, &w.text);
+            // 个人加分按搜索时同样的口径:学习加分封顶,抢音切分的后一词不计;搭配分扣掉模型部分即个人搭配
+            let capped = |w: &Word| w.bonus.min(if w.text.chars().count() == 1 { SENTENCE_CHAR_BONUS_CAP } else { SENTENCE_WORD_BONUS_CAP });
+            let mut own = capped(path[0]);
+            for (k, w) in path.iter().enumerate().skip(1) {
+                let m = model(&ctx, &w.text);
+                gram += m;
+                own += bigram(&ctx, &w.text) - m;
+                if !steals(input, path[k - 1].last, w.start, w.partial && w.cuts.is_empty()) {
+                    own += capped(w);
+                }
                 ctx = tail(&format!("{ctx}{}", w.text));
             }
             out.push(({
                 cuts.sort_unstable();
                 Candidate { text, consumed: far, fuzzy, pairs, cuts, parts: fuzzy_parts(&path), source: Source::Sentence, fixed: None }
-            }, best[far][r].0, !best[far][r].4, best[far][r].0 - gram));
+            }, best[far][r].0, !best[far][r].4, best[far][r].0 - gram, own));
         }
     }
     out
@@ -1548,6 +1558,20 @@ mod tests {
         assert_eq!(c[0].text, "系年");
         assert_eq!((c[1].text.as_str(), c[1].fixed.as_deref()), ("新年", Some("xinnian")));
         assert_eq!((c[2].text.as_str(), c[2].fixed.as_deref()), ("续年", Some("xunian")));
+    }
+
+    #[test]
+    fn 单字学习抬高整句时纠错仍按词典口径比分() {
+        // 新年 词频低,只比得过不带个人加分的整句;单独学过 系、年 后整句 系年 带个人加分,
+        // 纠错门槛不计个人加分,新年 仍排第 2
+        let mut e = engine(&[("xi", "系", 8000), ("nian", "年", 8000), ("xin nian", "新年", 300)]);
+        for _ in 0..20 {
+            e.learn("xi", "系");
+            e.learn("nian", "年");
+        }
+        let c = e.candidates("xinian");
+        assert_eq!(c[0].text, "系年");
+        assert_eq!((c[1].text.as_str(), c[1].fixed.as_deref()), ("新年", Some("xinnian")));
     }
 
     #[test]
