@@ -46,7 +46,7 @@ dependencies = [
 
 [[package]]
 name = "pyime-backend"
-version = "0.1.28"
+version = "0.1.29"
 dependencies = [
  "pyime-engine",
  "serde_json",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "pyime-engine"
-version = "0.1.28"
+version = "0.1.29"
 dependencies = [
  "fst",
  "memmap2",
